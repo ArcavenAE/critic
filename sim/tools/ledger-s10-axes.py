@@ -6,9 +6,11 @@
 # and goal, from the same map table. The script names no repo, team or goal; all of them live in
 # the map table, which the operator edits. Writes aggregate rows only. No transcript text out.
 # Usage: python3 -I ledger-s10-axes.py OUT_DIR PRICES_JSON CLUSTER_LABEL MAP_CSV [PROJECTS_ROOT [MARVEL_LOG_DIR [ASKS_JSONL [MONTH]]]]
-# Counting (C-04, sim/requirements.md): a request counts once, on its message id. When a message is repeated across content
-#   blocks, the copy with the largest output is taken whole, every token class from that one copy (earlier, the first copy's
-#   input and cache counts were kept and only the output was maxed; the November 2026 re-run priced identically both ways).
+# Counting (C-04, sim/requirements.md; paper.md R1 in the orchestrator): a request counts once, on its requestId, falling back to
+#   message.id when a record has none. When a request is repeated across content blocks, the copy with the largest output is taken
+#   whole, every token class from that one copy. Earlier the key was message.id and the first copy's input and cache counts were
+#   kept with only the output maxed; the November 2026 re-run priced identically both ways (0 of 30 enterprise days and 0 of 17
+#   ultra days differ).
 # Rows (opt in): set LEDGER_ROWS_OUT=/path/rows.jsonl and the run also writes one usage row per request (docs/analysis/usage-row.md),
 #   mode 0600, to a path outside any git work tree (a path inside one is refused unless git ignores it). Off unless set. Rows hold
 #   counts, names and identifiers only, never prompt, tool or command text, and they stay on the host. usage-rows-hours.py rebuilds an
@@ -307,9 +309,10 @@ for f in glob.glob(root+'/**/*.jsonl',recursive=True):
                     if DSIG: newblocks.append(sig_block(b))
                     toolcalls[r.get('sessionId')]['n']+=1
                     if str(b.get('name') or '').startswith(DIRPREFIX): toolcalls[r.get('sessionId')]['director']+=1
-            e=msgs.get(mid)
+            key=r.get('requestId') or mid   # C-04: a request counts once on requestId, falling back to message.id
+            e=msgs.get(key)
             if e is None:
-                e=msgs[mid]={'mid':m.get('id') or '','rid':r.get('requestId') or '','ver':r.get('version') or '','cwd':r.get('cwd') or '','ts':ts,'model':m.get('model'),'sid':r.get('sessionId'),'stream':f,'side':bool(r.get('isSidechain')) or sub,
+                e=msgs[key]={'mid':m.get('id') or '','rid':r.get('requestId') or '','ver':r.get('version') or '','cwd':r.get('cwd') or '','ts':ts,'model':m.get('model'),'sid':r.get('sessionId'),'stream':f,'side':bool(r.get('isSidechain')) or sub,
                   'in':u.get('input_tokens') or 0,'cr':u.get('cache_read_input_tokens') or 0,'cw':u.get('cache_creation_input_tokens') or 0,
                   'cw5':cc.get('ephemeral_5m_input_tokens'),'cw1':cc.get('ephemeral_1h_input_tokens') or 0,'out':u.get('output_tokens') or 0,
                   'err':bool(r.get('isApiErrorMessage') or r.get('apiErrorStatus')),'tools':set(),'blocks':[],'usage_differs':False}
@@ -484,7 +487,8 @@ for e in msgs.values():
          'cluster':CLUSTER,'team':None if team=='-' else team,'role':None if role=='-' else role,'seat':None if base.startswith('(') else base,
          'session_key':None if lab.startswith('(') else lab,'harness':'claude','harness_build':e['ver'] or None,'harness_session_id':e['sid'],'model':e['model'],
          'in':e['in'],'cache_read':e['cr'],'cache_write_5m':e['cw5v'],'cache_write_1h':e['cw1'],'out':e['out'],'reasoning_out':None,'layout':'additive',
-         'harness_cost_usd':None,'error':e['err'],'source_class':'subagent' if e['side'] else 'main','tools':sorted(t for t in e['tools'] if t),
+         'harness_cost_usd':None,'duration_ms':None,'ttft_ms':None,'workspace':None,'account':None,'parent_tool_use_id':None,
+         'subagent_type':None,'task':None,'task_source':None,'branch':None,'error':e['err'],'source_class':'subagent' if e['side'] else 'main','tools':sorted(t for t in e['tools'] if t),
          'repo':repo,'cold_start':e['cold'],'cache_death':e['death']}))
     if p: requsd.append(usd); sessusd[e['sid']]+=usd
     k=(e['ts'][:10],repo,goal,a,team,role)

@@ -22,8 +22,8 @@ Format: JSON lines, keys sorted, mode 0600. The path must be outside any git wor
 | `cold_start` | cache write above zero and cache read zero, not an error |
 | `cache_death` | a gap past the cache lifetime followed by a write of at least half the prompt |
 
-Counting rule (C-04): a request counts once, on its message id; where a message is repeated, the copy with the largest output is taken whole. `test_ledger_rows.py` carries the fixture: it fails on a double count and on taking the first copy.
+Counting rule (C-04): a request counts once, on its `requestId`, falling back to `message.id` when a record has none; where a request is repeated, the copy with the largest output is taken whole, every class from that copy. `test_ledger_rows.py` carries the fixture: it fails on a double count and on taking the first copy.
 
-Fields the paper names that this reader cannot fill from a transcript (`duration_ms`, `ttft_ms`, `workspace`, `account`, `parent_tool_use_id`, `subagent_type`, `task`, `task_source`, `branch`) are absent, not null, until a reader fills them.
+Fields the paper names that this reader cannot fill from a transcript (`duration_ms`, `ttft_ms`, `workspace`, `account`, `parent_tool_use_id`, `subagent_type`, `task`, `task_source`, `branch`) are present and null. A missing value is never written as 0.
 
 `sim/tools/usage-rows-hours.py` rebuilds an hour table from the rows, with an identity filter given as a file of session ids and a price table.
