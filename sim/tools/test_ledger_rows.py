@@ -215,6 +215,43 @@ class RowsTests(unittest.TestCase):
         rows, meta, d = self.ok([('s1', None, [e, f])])
         self.assertEqual([x['request_key'] for x in rows], ['mE'])
 
+    def test_a_class_the_record_does_not_carry_is_null_not_zero(self):
+        # paper.md R1: a raw class is "null when it reports none". A record with no cache_read_input_tokens and no cache
+        # creation at all gives null in the row for those classes, while the counted classes keep their value.
+        bare = rec('s1', 'm1', u={'input_tokens': 10, 'output_tokens': 5})
+        rows, meta, d = self.ok([('s1', None, [bare])])
+        x = rows[0]
+        self.assertEqual((x['in'], x['out']), (10, 5))
+        for k in ('cache_read', 'cache_write_5m', 'cache_write_1h'):
+            self.assertIsNone(x[k], k)
+        # A total cache write with no 1 hour breakdown: the total is the 5 minute class as the ledger prices it, the 1 hour class is null.
+        total_only = rec('s1', 'm2', ts='2026-10-05T10:01:00Z', u={'input_tokens': 1, 'output_tokens': 2, 'cache_read_input_tokens': 3, 'cache_creation_input_tokens': 7})
+        rows, meta, d = self.ok([('s1', None, [total_only])])
+        x = rows[0]
+        self.assertEqual((x['cache_read'], x['cache_write_5m']), (3, 7))
+        self.assertIsNone(x['cache_write_1h'])
+        # A reported zero stays 0.
+        zero = rec('s1', 'm3', ts='2026-10-05T10:02:00Z', u=usage(10, 5, 0, 0, cw1=0))
+        rows, meta, d = self.ok([('s1', None, [zero])])
+        self.assertEqual((rows[0]['cache_read'], rows[0]['cache_write_5m'], rows[0]['cache_write_1h']), (0, 0, 0))
+
+    def test_null_classes_do_not_move_the_aggregates(self):
+        bare = rec('s1', 'm1', u={'input_tokens': 10, 'output_tokens': 5})
+        explicit = rec('s1', 'm1', u={'input_tokens': 10, 'output_tokens': 5, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0})
+        r1, rows1, meta1, d1 = run_ledger([('s1', None, [bare])])
+        r2, rows2, meta2, d2 = run_ledger([('s1', None, [explicit])])
+        self.assertEqual((r1.returncode, r2.returncode), (0, 0), r1.stderr + r2.stderr)
+        self.assertEqual(meta1, meta2)
+        self.assertEqual(meta1['list_usd'], 0.15)
+        self.assertIsNotNone(rows1)
+
+    def test_the_largest_copy_keeps_its_own_nulls(self):
+        first = rec('s1', 'm1', uuid='ua', u={'input_tokens': 10, 'output_tokens': 1, 'cache_read_input_tokens': 50})
+        last = rec('s1', 'm1', uuid='ub', u={'input_tokens': 20, 'output_tokens': 9})
+        rows, meta, d = self.ok([('s1', None, [first, last])])
+        self.assertEqual((rows[0]['in'], rows[0]['out']), (20, 9))
+        self.assertIsNone(rows[0]['cache_read'], 'the first copy\'s cache_read leaked into the counted copy')
+
     def test_rows_path_inside_a_git_work_tree_is_refused(self):
         repo = tempfile.mkdtemp(prefix='rows-repo-')
         subprocess.run(['git', 'init', '-q', repo], check=True)
@@ -281,6 +318,11 @@ class HoursTests(unittest.TestCase):
         rows = [self.row('2026-10-05T09:59:59Z'), self.row('2026-10-05T10:00:00Z'), self.row('2026-10-05T12:00:00Z')]
         got, _ = self.hours(rows, '--from', '2026-10-05T10:00Z', '--to', '2026-10-05T12:00Z')
         self.assertEqual([g['hour_utc'] for g in got], ['2026-10-05T10:00Z'])
+
+    def test_a_row_with_a_null_class_is_unpriced_not_priced_as_zero(self):
+        rows = [self.row('2026-10-05T10:05:00Z'), dict(self.row('2026-10-05T10:06:00Z'), cache_read=None)]
+        got, d = self.hours(rows)
+        self.assertEqual((got[0]['requests'], got[0]['list_usd'], got[0]['unpriced']), ('2', '0.0200', '1'))
 
     def test_the_hour_table_from_ledger_rows_matches_the_ledger_total(self):
         recs = [rec('s1', 'm%d' % i, ts='2026-10-05T%02d:%02d:00Z' % (10 + i // 4, (i % 4) * 10), u=usage(i + 1, i + 2, 100 + i, i)) for i in range(9)]
