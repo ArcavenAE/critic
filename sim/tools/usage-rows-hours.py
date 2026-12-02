@@ -30,6 +30,9 @@ for v in (a.frm, a.to):
         sys.exit('--from and --to are UTC hours written YYYY-MM-DDTHH:00Z, got %r' % v)
 
 
+CLASSES = ('in', 'cache_write_5m', 'cache_write_1h', 'cache_read', 'out')
+
+
 def price(model):
     return P.get(model) or P.get(re.sub(r'-\d{8}$', '', model or ''))
 
@@ -46,6 +49,8 @@ with open(a.rows) as fh:
         if (a.frm and h < a.frm) or (a.to and h >= a.to):
             continue
         p = price(r.get('model'))
+        if any(r.get(k) is None for k in CLASSES):
+            p = None   # a class the row does not carry is a gap, not a zero: the request counts as unpriced
         c = hours[h]
         c[0] += 1
         if p:

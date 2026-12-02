@@ -24,9 +24,9 @@ NULL_KEYS = ('duration_ms', 'ttft_ms', 'workspace', 'account', 'parent_tool_use_
              'branch', 'reasoning_out', 'harness_cost_usd')
 
 
-def usage(i=10, out=5, cr=100, cw=0, cw1=None):
+def usage(i=10, out=5, cr=100, cw=0, cw1=0):
     u = {'input_tokens': i, 'output_tokens': out, 'cache_read_input_tokens': cr, 'cache_creation_input_tokens': cw}
-    if cw1 is not None:
+    if cw1 is not None:   # real records carry the 5 minute and 1 hour split; pass None to leave it out
         u['cache_creation'] = {'ephemeral_5m_input_tokens': cw - cw1, 'ephemeral_1h_input_tokens': cw1}
     return u
 

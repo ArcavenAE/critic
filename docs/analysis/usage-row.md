@@ -12,7 +12,7 @@ Format: JSON lines, keys sorted, mode 0600. The path must be outside any git wor
 | `cluster` | the cluster label the run was given |
 | `team`, `role`, `seat`, `session_key` | the seat's coordinates from the transcript's seat-name record or the launch log; null when the session has none. `seat` is the label without its generation, `session_key` the full label |
 | `harness`, `harness_build`, `harness_session_id`, `model` | `claude`; the transcript's version string, or null; the transcript session id; the model id |
-| `in`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `out` | raw token classes of the counted copy. When a record carries only a total cache write, the part not in the 1 hour class is the 5 minute class |
+| `in`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `out` | raw token classes of the counted copy, as the record reported them. A class the record does not carry is null, never 0. When a record carries only a total cache write, the part not in the 1 hour class is the 5 minute class and the 1 hour class is null. A reported 0 stays 0 |
 | `reasoning_out` | null: Claude transcripts report none |
 | `layout` | `additive`: cache sits beside input |
 | `harness_cost_usd` | null: the transcript carries none |
@@ -27,3 +27,5 @@ Counting rule (C-04): a request counts once, on its `requestId`, falling back to
 Fields the paper names that this reader cannot fill from a transcript (`duration_ms`, `ttft_ms`, `workspace`, `account`, `parent_tool_use_id`, `subagent_type`, `task`, `task_source`, `branch`) are present and null. A missing value is never written as 0.
 
 `sim/tools/usage-rows-hours.py` rebuilds an hour table from the rows, with an identity filter given as a file of session ids and a price table.
+
+The ledger's own aggregates fill a missing class with 0, as they always did, so they do not move. A row with a null class is a gap: `usage-rows-hours.py` counts that request as unpriced and adds no dollars for it, and never prices the missing class as zero.

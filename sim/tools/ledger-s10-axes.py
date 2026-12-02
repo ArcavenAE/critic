@@ -275,6 +275,13 @@ for lf in sorted(glob.glob(LOGDIR+'/daemon.log*')):
                 m=LAUNCH.search(line)
                 if m: launch[m.group(2).lower()]=m.group(1)
     except Exception: continue
+def raw_usage(u,cc):
+    # The token classes as the record reported them: None for a class the record does not carry (never 0). The aggregates use the
+    # zero-filled counts below, which stay as they were; only the usage row reads these. A total cache write with no 5 minute
+    # figure is the 5 minute class less any 1 hour part, as the aggregates price it.
+    cw=u.get('cache_creation_input_tokens'); w1=cc.get('ephemeral_1h_input_tokens'); w5=cc.get('ephemeral_5m_input_tokens')
+    if w5 is None and cw is not None: w5=max(cw-(w1 or 0),0)
+    return {'in':u.get('input_tokens'),'cr':u.get('cache_read_input_tokens'),'cw5':w5,'cw1':w1,'out':u.get('output_tokens')}
 names={}; msgs={}; rid_n=set(); recs=0; skills=collections.defaultdict(set); toolcalls=collections.defaultdict(collections.Counter); seen_tu=set()
 for f in glob.glob(root+'/**/*.jsonl',recursive=True):
     sub='/subagents/' in f
@@ -315,7 +322,7 @@ for f in glob.glob(root+'/**/*.jsonl',recursive=True):
                 e=msgs[key]={'mid':m.get('id') or '','rid':r.get('requestId') or '','ver':r.get('version') or '','cwd':r.get('cwd') or '','ts':ts,'model':m.get('model'),'sid':r.get('sessionId'),'stream':f,'side':bool(r.get('isSidechain')) or sub,
                   'in':u.get('input_tokens') or 0,'cr':u.get('cache_read_input_tokens') or 0,'cw':u.get('cache_creation_input_tokens') or 0,
                   'cw5':cc.get('ephemeral_5m_input_tokens'),'cw1':cc.get('ephemeral_1h_input_tokens') or 0,'out':u.get('output_tokens') or 0,
-                  'err':bool(r.get('isApiErrorMessage') or r.get('apiErrorStatus')),'tools':set(),'blocks':[],'usage_differs':False}
+                  'err':bool(r.get('isApiErrorMessage') or r.get('apiErrorStatus')),'tools':set(),'blocks':[],'usage_differs':False,'raw':raw_usage(u,cc)}
             else:
                 if (u.get('output_tokens') or 0)!=e['out'] or (u.get('cache_read_input_tokens') or 0)!=e['cr']: e['usage_differs']=True
                 # C-04: a repeated message takes the usage of its copy with the largest output, every class from that one copy.
@@ -323,6 +330,7 @@ for f in glob.glob(root+'/**/*.jsonl',recursive=True):
                 if (u.get('output_tokens') or 0)>e['out']:
                     e['in']=u.get('input_tokens') or 0; e['cr']=u.get('cache_read_input_tokens') or 0; e['cw']=u.get('cache_creation_input_tokens') or 0
                     e['cw5']=cc.get('ephemeral_5m_input_tokens'); e['cw1']=cc.get('ephemeral_1h_input_tokens') or 0
+                    e['raw']=raw_usage(u,cc)
                 e['out']=max(e['out'],u.get('output_tokens') or 0)
             e['tools']|=tools; e['blocks'].extend(newblocks)
 def seat(sid):
@@ -486,7 +494,7 @@ for e in msgs.values():
         ROWLIST.append((e['ts'],e['rid'] or e['mid'],{'schema':ROW_SCHEMA,'reader':ROW_READER,'source':'transcript','ts':e['ts'],'request_key':e['rid'] or e['mid'],
          'cluster':CLUSTER,'team':None if team=='-' else team,'role':None if role=='-' else role,'seat':None if base.startswith('(') else base,
          'session_key':None if lab.startswith('(') else lab,'harness':'claude','harness_build':e['ver'] or None,'harness_session_id':e['sid'],'model':e['model'],
-         'in':e['in'],'cache_read':e['cr'],'cache_write_5m':e['cw5v'],'cache_write_1h':e['cw1'],'out':e['out'],'reasoning_out':None,'layout':'additive',
+         'in':e['raw']['in'],'cache_read':e['raw']['cr'],'cache_write_5m':e['raw']['cw5'],'cache_write_1h':e['raw']['cw1'],'out':e['raw']['out'],'reasoning_out':None,'layout':'additive',
          'harness_cost_usd':None,'duration_ms':None,'ttft_ms':None,'workspace':None,'account':None,'parent_tool_use_id':None,
          'subagent_type':None,'task':None,'task_source':None,'branch':None,'error':e['err'],'source_class':'subagent' if e['side'] else 'main','tools':sorted(t for t in e['tools'] if t),
          'repo':repo,'cold_start':e['cold'],'cache_death':e['death']}))
