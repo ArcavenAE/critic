@@ -9,9 +9,11 @@
 #   --from, --to the window, as UTC hours written YYYY-MM-DDTHH:00Z; --from is included and --to is not
 #   --host, --identity, --account  labels copied into the first three columns
 # Prints host,identity,account,hour_utc,requests,list_usd,unpriced, one line per UTC hour that has a row, list_usd to four decimals.
-# The price of a request is the ledger's: round(in*in + cache_write_5m*cw5 + cache_write_1h*cw1 + cache_read*cr + out*out) in
-# micro-dollars, per request; the model id is tried as written, then without a trailing -YYYYMMDD. Rows stay on the host: this
-# prints counts and dollars only. A diagnostic, never a gate (ADR-007).
+# The price of a request is the ledger's: in*in + cache_write_5m*cw5 + cache_write_1h*cw1 + cache_read*cr + out*out, in
+# micro-dollars; the model id is tried as written, then without a trailing -YYYYMMDD. Request prices are summed unrounded and each
+# hour is rounded once, to four decimals, as the I-563 hour table was. Summed over a run this agrees with the ledger's
+# axes-meta.json list total to the cent (the ledger rounds each request to a micro-dollar first; over 321,744 requests the two
+# differ by 0.0002 USD). Rows stay on the host: this prints counts and dollars only. A diagnostic, never a gate (ADR-007).
 import argparse, collections, csv, json, re, sys
 
 ap = argparse.ArgumentParser()
@@ -47,8 +49,8 @@ with open(a.rows) as fh:
         c = hours[h]
         c[0] += 1
         if p:
-            c[1] += round(r['in'] * p['in'] + r['cache_write_5m'] * p['cw5'] + r['cache_write_1h'] * p['cw1']
-                          + r['cache_read'] * p['cr'] + r['out'] * p['out'])
+            c[1] += (r['in'] * p['in'] + r['cache_write_5m'] * p['cw5'] + r['cache_write_1h'] * p['cw1']
+                     + r['cache_read'] * p['cr'] + r['out'] * p['out'])
         else:
             c[2] += 1
 w = csv.writer(sys.stdout, lineterminator='\n')

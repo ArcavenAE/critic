@@ -234,6 +234,18 @@ class HoursTests(unittest.TestCase):
         self.assertEqual((by['2026-10-05T11:00Z']['requests'], by['2026-10-05T11:00Z']['list_usd'], by['2026-10-05T11:00Z']['unpriced']), ('2', '0.0700', '1'))
         self.assertEqual((by['2026-10-05T10:00Z']['host'], by['2026-10-05T10:00Z']['identity'], by['2026-10-05T10:00Z']['account']), ('kinu', 'ultra', 'acct'))
 
+    def test_request_prices_are_summed_unrounded_and_the_hour_is_rounded_once(self):
+        # 1000 requests at 0.4 micro-dollars each: 0.0004 USD in the hour; rounding each request first would give 0
+        d = tempfile.mkdtemp(prefix='hours-')
+        with open(os.path.join(d, 'rows.jsonl'), 'w') as fh:
+            for _ in range(1000):
+                fh.write(json.dumps(self.row('2026-10-05T10:05:00Z', i=1, out=0)) + '\n')
+        with open(os.path.join(d, 'prices.json'), 'w') as fh:
+            json.dump({MODEL: {'in': 0.4, 'cw5': 0, 'cw1': 0, 'cr': 0, 'out': 0}}, fh)
+        r = subprocess.run([sys.executable, '-I', HOURS, os.path.join(d, 'rows.jsonl'), os.path.join(d, 'prices.json')], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(list(csv.DictReader(r.stdout.splitlines()))[0]['list_usd'], '0.0004')
+
     def test_sessions_file_is_the_identity_filter(self):
         rows = [self.row('2026-10-05T10:05:00Z', sid='keep'), self.row('2026-10-05T10:06:00Z', sid='drop')]
         d = tempfile.mkdtemp(prefix='ids-')
