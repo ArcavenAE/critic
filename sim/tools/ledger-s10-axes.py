@@ -6,6 +6,13 @@
 # and goal, from the same map table. The script names no repo, team or goal; all of them live in
 # the map table, which the operator edits. Writes aggregate rows only. No transcript text out.
 # Usage: python3 -I ledger-s10-axes.py OUT_DIR PRICES_JSON CLUSTER_LABEL MAP_CSV [PROJECTS_ROOT [MARVEL_LOG_DIR [ASKS_JSONL [MONTH]]]]
+# Counting (C-04, sim/requirements.md): a request counts once, on its message id. When a message is repeated across content
+#   blocks, the copy with the largest output is taken whole, every token class from that one copy (earlier, the first copy's
+#   input and cache counts were kept and only the output was maxed; the November 2026 re-run priced identically both ways).
+# Rows (opt in): set LEDGER_ROWS_OUT=/path/rows.jsonl and the run also writes one usage row per request (docs/analysis/usage-row.md),
+#   mode 0600, to a path outside any git work tree (a path inside one is refused unless git ignores it). Off unless set. Rows hold
+#   counts, names and identifiers only, never prompt, tool or command text, and they stay on the host. usage-rows-hours.py rebuilds an
+#   hour table from them.
 #   MONTH is the audit month as YYYY-MM and defaults to 2026-10; an ASKS_JSONL of '' means none, so a month can be given alone.
 #   A run for another month needs no edited copy of this script. A MONTH that is not YYYY-MM is refused before any output.
 # MAP_CSV columns: kind,match,value,note. Kinds, applied in this order for goal:
@@ -153,6 +160,17 @@ def read_unit_counts():
     except OSError: return {}
 UNIT_COUNTS=read_unit_counts()
 WINDOW=MONTH   # the audit's month, as a timestamp prefix
+ROWS_PATH=os.environ.get('LEDGER_ROWS_OUT') or None
+ROW_SCHEMA='critic.usage-row/1'; ROW_READER='ledger-s10-axes/1'
+if ROWS_PATH:
+    # Rows stay on the host that made them and out of any repository (paper.md section 4, R2 and section 6 item 10): a path inside
+    # a git work tree is refused unless git ignores it, so a row cannot reach a commit. Checked before any transcript is read.
+    ROWS_PATH=os.path.abspath(os.path.expanduser(ROWS_PATH)); _rd=os.path.dirname(ROWS_PATH)
+    if not os.path.isdir(_rd): sys.exit('LEDGER_ROWS_OUT: directory %s does not exist'%_rd)
+    _genv={k:v for k,v in os.environ.items() if not k.startswith('GIT_')}
+    if subprocess.run(['git','-C',_rd,'rev-parse','--is-inside-work-tree'],capture_output=True,env=_genv).returncode==0 \
+       and subprocess.run(['git','-C',_rd,'check-ignore','-q',ROWS_PATH],capture_output=True,env=_genv).returncode!=0:
+        sys.exit('LEDGER_ROWS_OUT: %s is inside a git work tree and not ignored; put rows outside any checkout'%ROWS_PATH)
 def read_asks_closed(path):
     # Joins intake rows of an asks.jsonl to its own close rows by ask_id and counts the asks closed in the audit window, by
     # how they closed. Only ask_id, event, closed_at and as are read; no other field is looked at and none is kept.
@@ -291,12 +309,17 @@ for f in glob.glob(root+'/**/*.jsonl',recursive=True):
                     if str(b.get('name') or '').startswith(DIRPREFIX): toolcalls[r.get('sessionId')]['director']+=1
             e=msgs.get(mid)
             if e is None:
-                e=msgs[mid]={'cwd':r.get('cwd') or '','ts':ts,'model':m.get('model'),'sid':r.get('sessionId'),'stream':f,'side':bool(r.get('isSidechain')) or sub,
+                e=msgs[mid]={'mid':m.get('id') or '','rid':r.get('requestId') or '','ver':r.get('version') or '','cwd':r.get('cwd') or '','ts':ts,'model':m.get('model'),'sid':r.get('sessionId'),'stream':f,'side':bool(r.get('isSidechain')) or sub,
                   'in':u.get('input_tokens') or 0,'cr':u.get('cache_read_input_tokens') or 0,'cw':u.get('cache_creation_input_tokens') or 0,
                   'cw5':cc.get('ephemeral_5m_input_tokens'),'cw1':cc.get('ephemeral_1h_input_tokens') or 0,'out':u.get('output_tokens') or 0,
                   'err':bool(r.get('isApiErrorMessage') or r.get('apiErrorStatus')),'tools':set(),'blocks':[],'usage_differs':False}
             else:
                 if (u.get('output_tokens') or 0)!=e['out'] or (u.get('cache_read_input_tokens') or 0)!=e['cr']: e['usage_differs']=True
+                # C-04: a repeated message takes the usage of its copy with the largest output, every class from that one copy.
+                # The first copy has the smallest output when a reply streams, so keeping its input and cache counts is wrong.
+                if (u.get('output_tokens') or 0)>e['out']:
+                    e['in']=u.get('input_tokens') or 0; e['cr']=u.get('cache_read_input_tokens') or 0; e['cw']=u.get('cache_creation_input_tokens') or 0
+                    e['cw5']=cc.get('ephemeral_5m_input_tokens'); e['cw1']=cc.get('ephemeral_1h_input_tokens') or 0
                 e['out']=max(e['out'],u.get('output_tokens') or 0)
             e['tools']|=tools; e['blocks'].extend(newblocks)
 def seat(sid):
@@ -443,6 +466,7 @@ dirrows=collections.defaultdict(lambda:collections.Counter()); inhrows=collectio
 TOKEN_CLASSES=('input','cache write','cache read','output')
 tk=collections.defaultdict(lambda:collections.Counter())
 reqtok=collections.defaultdict(list); requsd=[]; sessreq=collections.Counter(); sessusd=collections.Counter()
+ROWLIST=[]
 dtok=collections.defaultdict(collections.Counter)
 for e in msgs.values():
     if e['model']=='<synthetic>': continue
@@ -454,6 +478,14 @@ for e in msgs.values():
     for nm,v in zip(TOKEN_CLASSES,tcl): reqtok[nm].append(v)
     dt=dtok[e['ts'][:10]]; dt['uncached_input']+=e['in']; dt['write_5m']+=e['cw5v']; dt['write_1h']+=e['cw1']; dt['read']+=e['cr']; dt['output']+=e['out']
     reqtok['total'].append(sum(tcl)); sessreq[e['sid']]+=1
+    if ROWS_PATH:
+        # One R1 row per request. Names and counts only: no prompt, tool input or command text, no sign-in address, no dollars.
+        ROWLIST.append((e['ts'],e['rid'] or e['mid'],{'schema':ROW_SCHEMA,'reader':ROW_READER,'source':'transcript','ts':e['ts'],'request_key':e['rid'] or e['mid'],
+         'cluster':CLUSTER,'team':None if team=='-' else team,'role':None if role=='-' else role,'seat':None if base.startswith('(') else base,
+         'session_key':None if lab.startswith('(') else lab,'harness':'claude','harness_build':e['ver'] or None,'harness_session_id':e['sid'],'model':e['model'],
+         'in':e['in'],'cache_read':e['cr'],'cache_write_5m':e['cw5v'],'cache_write_1h':e['cw1'],'out':e['out'],'reasoning_out':None,'layout':'additive',
+         'harness_cost_usd':None,'error':e['err'],'source_class':'subagent' if e['side'] else 'main','tools':sorted(t for t in e['tools'] if t),
+         'repo':repo,'cold_start':e['cold'],'cache_death':e['death']}))
     if p: requsd.append(usd); sessusd[e['sid']]+=usd
     k=(e['ts'][:10],repo,goal,a,team,role)
     c=rows[k]; c['requests']+=1; bymethod[method]+=1
@@ -602,6 +634,11 @@ with open(out+'/attribution-meta.txt','w') as fh:
     fh.write('director_sig_version=%s\n'%DSIG_VERSION)
 tot=collections.Counter()
 for c in rows.values(): tot.update(c)
+if ROWS_PATH:
+    ROWLIST.sort(key=lambda x:(x[0],x[1]))
+    fd=os.open(ROWS_PATH,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600); os.fchmod(fd,0o600)
+    with os.fdopen(fd,'w') as fh:
+        for _,_,row in ROWLIST: fh.write(json.dumps(row,sort_keys=True,separators=(',',':'))+'\n')
 meta={'requests_priced_or_not':tot['requests'],'unpriced':tot['unpriced'],'list_usd':round(tot['usd_micro']/1e6,2),
  'unknown_repo_usd':round(sum(c['usd_micro'] for k,c in rows.items() if k[1]=='unknown')/1e6,2),
  'unmapped_goal_usd':round(sum(c['usd_micro'] for k,c in rows.items() if k[2]=='unmapped')/1e6,2),'distinct_cwds':len(_rc),'director_sig_version':DSIG_VERSION}

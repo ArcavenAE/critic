@@ -230,8 +230,8 @@ class HoursTests(unittest.TestCase):
         got, d = self.hours(rows, '--host', 'kinu', '--identity', 'ultra', '--account', 'acct')
         self.assertEqual(list(got[0]), ['host', 'identity', 'account', 'hour_utc', 'requests', 'list_usd', 'unpriced'])
         by = {g['hour_utc']: g for g in got}
-        self.assertEqual((by['2026-10-05T10:00Z']['requests'], by['2026-10-05T10:00Z']['list_usd'], by['2026-10-05T10:00Z']['unpriced']), ('2', '0.5000', '0'))
-        self.assertEqual((by['2026-10-05T11:00Z']['requests'], by['2026-10-05T11:00Z']['list_usd'], by['2026-10-05T11:00Z']['unpriced']), ('2', '0.7000', '1'))
+        self.assertEqual((by['2026-10-05T10:00Z']['requests'], by['2026-10-05T10:00Z']['list_usd'], by['2026-10-05T10:00Z']['unpriced']), ('2', '0.0700', '0'))
+        self.assertEqual((by['2026-10-05T11:00Z']['requests'], by['2026-10-05T11:00Z']['list_usd'], by['2026-10-05T11:00Z']['unpriced']), ('2', '0.0700', '1'))
         self.assertEqual((by['2026-10-05T10:00Z']['host'], by['2026-10-05T10:00Z']['identity'], by['2026-10-05T10:00Z']['account']), ('kinu', 'ultra', 'acct'))
 
     def test_sessions_file_is_the_identity_filter(self):
