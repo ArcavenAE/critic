@@ -17,7 +17,11 @@ ROW_KEYS = {
     'schema', 'reader', 'source', 'ts', 'request_key', 'cluster', 'team', 'role', 'seat', 'session_key',
     'harness', 'harness_build', 'harness_session_id', 'model', 'in', 'cache_read', 'cache_write_5m',
     'cache_write_1h', 'out', 'reasoning_out', 'layout', 'harness_cost_usd', 'error', 'source_class',
-    'tools', 'repo', 'cold_start', 'cache_death'}
+    'tools', 'repo', 'cold_start', 'cache_death',
+    # R1 names these too; a transcript carries none of them, so each is present and null, never absent and never 0
+    'duration_ms', 'ttft_ms', 'workspace', 'account', 'parent_tool_use_id', 'subagent_type', 'task', 'task_source', 'branch'}
+NULL_KEYS = ('duration_ms', 'ttft_ms', 'workspace', 'account', 'parent_tool_use_id', 'subagent_type', 'task', 'task_source',
+             'branch', 'reasoning_out', 'harness_cost_usd')
 
 
 def usage(i=10, out=5, cr=100, cw=0, cw1=None):
@@ -119,8 +123,8 @@ class RowsTests(unittest.TestCase):
             self.assertEqual(set(row), ROW_KEYS)
             self.assertEqual((row['source'], row['harness'], row['layout'], row['cluster']), ('transcript', 'claude', 'additive', 'demo'))
             self.assertEqual((row['team'], row['role']), ('acme', 'builder'))
-            self.assertIsNone(row['reasoning_out'])
-            self.assertIsNone(row['harness_cost_usd'])
+            for k in NULL_KEYS:
+                self.assertIsNone(row[k], k)
 
     def test_rows_file_is_private(self):
         r, rows, meta, d = run_ledger([('s1', None, [rec('s1', 'm1')])])
@@ -191,6 +195,25 @@ class RowsTests(unittest.TestCase):
             self.assertEqual((x['in'], x['out'], x['cache_read'], x['cache_write_5m'] + x['cache_write_1h']), (20, 50, 100, 0),
                              'every class must come from the copy with the largest output')
             self.assertEqual(round(micro(x) / 1e6, 2), meta['list_usd'])
+
+    def test_c04_the_key_is_the_request_id_falling_back_to_the_message_id(self):
+        # paper.md R1: a request counts once on requestId, falling back to message.id.
+        # Two message ids under one request id are one request; the larger copy is taken whole.
+        a = rec('s1', 'mA', rid='R1', uuid='ua', u=usage(10, 1, 0, 500))
+        b = rec('s1', 'mB', rid='R1', uuid='ub', u=usage(20, 50, 100, 0))
+        rows, meta, d = self.ok([('s1', None, [a, b])])
+        self.assertEqual(len(rows), 1, 'one request id was counted more than once')
+        self.assertEqual((rows[0]['request_key'], rows[0]['in'], rows[0]['out']), ('R1', 20, 50))
+        # One message id under two request ids is two requests.
+        c = rec('s1', 'mC', rid='R2', uuid='uc', ts='2026-10-05T10:05:00Z')
+        d2 = rec('s1', 'mC', rid='R3', uuid='ud', ts='2026-10-05T10:06:00Z')
+        rows, meta, d = self.ok([('s1', None, [c, d2])])
+        self.assertEqual(sorted(x['request_key'] for x in rows), ['R2', 'R3'])
+        # With no request id, the message id is the key.
+        e = rec('s1', 'mE', rid=None, uuid='ue')
+        f = rec('s1', 'mE', rid=None, uuid='uf')
+        rows, meta, d = self.ok([('s1', None, [e, f])])
+        self.assertEqual([x['request_key'] for x in rows], ['mE'])
 
     def test_rows_path_inside_a_git_work_tree_is_refused(self):
         repo = tempfile.mkdtemp(prefix='rows-repo-')
