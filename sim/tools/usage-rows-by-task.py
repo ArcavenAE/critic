@@ -1,10 +1,173 @@
 #!/usr/bin/env python3
-# usage-rows-by-task.py: split an arm's per-request usage rows by task (paper R3, step 1.2). Stub: argument parsing only.
-import argparse, sys
+# usage-rows-by-task.py: split an arm's per-request usage rows by task (paper R3, step 1.2). A query over the rows that
+# ledger-s10-axes.py writes (sim/tools/ledger-s10-axes.py, LEDGER_ROWS_OUT), joined to director's relay log by time. It adds no
+# counting rule: each row is one request, counted once.
+# Usage: python3 -I usage-rows-by-task.py ROWS_JSONL PRICES_JSON RELAY_LOG [--asks ASKS_JSONL] [--cast CAST_JSON]
+#                                         [--branch-tasks BRANCH_JSON] [--session SEAT]... [--from TS] [--to TS]
+#   ROWS_JSONL    rows from the ledger, one JSON object per line
+#   PRICES_JSON   the dated price table (micro-dollars per token) the ledger run used
+#   RELAY_LOG     director's relay log (entries headed "## R-<n> (<UTC stamp>) -> <to>"). Only the heading and the field lines
+#                 before "**Text, verbatim:**" are read: Task, Session. The quoted text, and any "## R-" or "**Task:**" inside
+#                 it, is skipped, and no text from the log is ever printed
+#   --asks        director's asks file; only rows {"event": "close", "ask_id", "closed_at"} are read
+#   --cast        {"<seat label>": "<task>"}, tasks set at cast (rule A)
+#   --branch-tasks {"<branch>": "<task>"}, a working branch joined to its task (rule D)
+#   --session     a seat label as the row carries it in session_key; the arm. Repeat it for a set. No flag: every row
+#   --from, --to  the window, UTC stamps YYYY-MM-DDTHH:MM:SSZ; --from is included and --to is not
+# Rules, per row, in this order; task_source records the one that assigned it:
+#   cast      the seat has a task set at cast (A): its whole session is that task, never split
+#   interval  (B) a relay entry with a task and a resolved session opens an interval for that seat; the seat's next relay entry,
+#             or the close row of the ask (when --asks is given and the close is later than the open), ends it. A request in the
+#             interval takes that task. The seat's reply, a third end the paper names, is not in either file, so an interval
+#             with no end runs to the end of the data and its rows are counted as rows_in_open_intervals on stderr. Intervals
+#             of one seat never overlap, since each ends at the seat's next entry; were two open, the last opened would win
+#   branch    (D) the row's branch is in --branch-tasks
+#   none      outside every interval, and no other rule fits: task blank. A missing task never reads as zero
+# The relay entry's Session is "<workspace>/<name>" or "unresolved"; the row's session_key is the name. An entry with a task
+# and an unresolved session opens nothing and is counted as unresolved_entries.
+# Prints task,task_source,requests,tokens,list_usd,unpriced,share_requests,share_list_usd: one row per (task, rule), then the
+# unassigned row (its shares are the unassigned share), then TOTAL, which is the arm. The rows sum to TOTAL in requests, tokens
+# and unpriced, and in list_usd to a micro-dollar. list_usd is the hour reader's price (usage-rows-hours.py), summed unrounded
+# and printed to six decimals; a row with a model that has no price, or with a null token class, counts as unpriced and adds no
+# dollars. A diagnostic, never a gate (ADR-007). Rows and the relay log stay on the host: this prints counts, tokens, dollars
+# and task ids only.
+import argparse, bisect, collections, datetime, json, re, sys
 
 ap = argparse.ArgumentParser()
 ap.add_argument('rows'); ap.add_argument('prices'); ap.add_argument('relay_log')
 ap.add_argument('--asks'); ap.add_argument('--cast'); ap.add_argument('--branch-tasks')
 ap.add_argument('--session', action='append', default=[]); ap.add_argument('--from', dest='frm'); ap.add_argument('--to')
-ap.parse_args()
+a = ap.parse_args()
+STAMP = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z')
+for v in (a.frm, a.to):
+    if v and not STAMP.fullmatch(v):
+        sys.exit('--from and --to are UTC stamps written YYYY-MM-DDTHH:MM:SSZ, got %r' % v)
+CLASSES = ('in', 'cache_write_5m', 'cache_write_1h', 'cache_read', 'out')
+HEADING = re.compile(r'^## R-([0-9]+) \(([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\) -> ')
+INF = datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+
+
+def when(s):
+    return datetime.datetime.fromisoformat(s)
+
+
+def read_entries(path):
+    """[(stamp, session name or None, task or None)] in file order. Fields are read only up to the quoted text."""
+    out, cur = [], None
+    with open(path, encoding='utf-8', errors='replace') as fh:
+        for line in fh:
+            m = HEADING.match(line)
+            if m:
+                cur = {'ts': when(m.group(2)), 'task': None, 'session': None, 'fields': True}
+                out.append(cur)
+            elif cur is not None and cur['fields']:
+                if line.startswith('**Text, verbatim:**'):
+                    cur['fields'] = False
+                elif line.startswith('**Task:** '):
+                    cur['task'] = line[len('**Task:** '):].strip() or None
+                elif line.startswith('**Session:** '):
+                    cur['session'] = line[len('**Session:** '):].strip() or None
+    return out
+
+
+closes = {}
+if a.asks:
+    with open(a.asks, encoding='utf-8', errors='replace') as fh:
+        for line in fh:
+            if '"close"' not in line:
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get('event') == 'close' and r.get('ask_id') and r.get('closed_at'):
+                t = when(r['closed_at'])
+                if r['ask_id'] not in closes or t > closes[r['ask_id']]:
+                    closes[r['ask_id']] = t
+
+by_seat = collections.defaultdict(list)
+unresolved = 0
+for e in read_entries(a.relay_log):
+    if e['session'] in (None, 'unresolved'):
+        unresolved += e['task'] is not None
+        continue
+    by_seat[e['session'].split('/')[-1]].append(e)
+INTERVALS = {}   # seat -> (starts, [(start, end, task)])
+n_intervals = 0
+for seat, es in by_seat.items():
+    es.sort(key=lambda e: e['ts'])
+    iv = []
+    for i, e in enumerate(es):
+        if not e['task']:
+            continue
+        end = es[i + 1]['ts'] if i + 1 < len(es) else INF
+        c = closes.get(e['task'])
+        if c is not None and e['ts'] < c < end:
+            end = c
+        iv.append((e['ts'], end, e['task']))
+    n_intervals += len(iv)
+    INTERVALS[seat] = ([x[0] for x in iv], iv)
+
+cast = json.load(open(a.cast)) if a.cast else {}
+branches = json.load(open(a.branch_tasks)) if a.branch_tasks else {}
+P = json.load(open(a.prices))
+arm = set(a.session)
+frm = when(a.frm) if a.frm else None
+to = when(a.to) if a.to else None
+
+
+def price(model):
+    return P.get(model) or P.get(re.sub(r'-\d{8}$', '', model or ''))
+
+
+def assign(r, t):
+    seat = r.get('session_key')
+    if seat in cast:
+        return cast[seat], 'cast', False
+    starts, iv = INTERVALS.get(seat, ([], []))
+    k = bisect.bisect_right(starts, t) - 1
+    if k >= 0 and t < iv[k][1]:
+        return iv[k][2], 'interval', iv[k][1] == INF
+    if r.get('branch') in branches:
+        return branches[r['branch']], 'branch', False
+    return '', 'none', False
+
+
+# per (task, source): [requests, tokens, micro-dollars, unpriced]
+acc = collections.defaultdict(lambda: [0, 0, 0.0, 0])
+open_rows = 0
+with open(a.rows, encoding='utf-8') as fh:
+    for line in fh:
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        if arm and r.get('session_key') not in arm:
+            continue
+        t = when(r['ts'])
+        if (frm and t < frm) or (to and t >= to):
+            continue
+        task, src, is_open = assign(r, t)
+        open_rows += is_open
+        c = acc[(task, src)]
+        c[0] += 1
+        c[1] += sum(r[k] for k in CLASSES if r.get(k) is not None)
+        p = price(r.get('model'))
+        if p is None or any(r.get(k) is None for k in CLASSES):
+            c[3] += 1
+        else:
+            c[2] += (r['in'] * p['in'] + r['cache_write_5m'] * p['cw5'] + r['cache_write_1h'] * p['cw1']
+                     + r['cache_read'] * p['cr'] + r['out'] * p['out'])
+acc.setdefault(('', 'none'), [0, 0, 0.0, 0])
+tot = [sum(c[i] for c in acc.values()) for i in range(4)]
+
+
+def share(x, whole):
+    return '%.4f' % (x / whole if whole else 0)
+
+
 print('task,task_source,requests,tokens,list_usd,unpriced,share_requests,share_list_usd')
+for key in sorted(k for k in acc if k != ('', 'none')) + [('', 'none')]:
+    c = acc[key]
+    print('%s,%s,%d,%d,%.6f,%d,%s,%s' % (key[0], key[1], c[0], c[1], c[2] / 1e6, c[3], share(c[0], tot[0]), share(c[2], tot[2])))
+print('TOTAL,,%d,%d,%.6f,%d,%s,%s' % (tot[0], tot[1], tot[2] / 1e6, tot[3], share(tot[0], tot[0]), share(tot[2], tot[2])))
+sys.stderr.write('unresolved_entries=%d intervals=%d rows_in_open_intervals=%d\n' % (unresolved, n_intervals, open_rows))

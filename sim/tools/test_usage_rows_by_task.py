@@ -138,8 +138,8 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(sum(int(g['tokens']) for g in parts), int(total['tokens']))
         self.assertEqual(sum(int(g['unpriced']) for g in parts), int(total['unpriced']))
         self.assertAlmostEqual(sum(float(g['list_usd']) for g in parts), float(total['list_usd']), places=6)
-        self.assertEqual((total['requests'], total['tokens'], total['unpriced']), ('5', '40', '1'))
-        self.assertEqual(self.cell(got, 'I-1', 'interval')['list_usd'], '0.000150')   # (5+2+7+1+1) * 10 micro-dollars
+        self.assertEqual((total['requests'], total['tokens'], total['unpriced']), ('5', '33', '1'))
+        self.assertEqual(self.cell(got, 'I-1', 'interval')['list_usd'], '0.000160')   # (5+2+7+1+1) * 10 micro-dollars
 
     def test_the_unassigned_share_prints_on_the_unassigned_row(self):
         entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='aae/demo-builder-g1-0')]
