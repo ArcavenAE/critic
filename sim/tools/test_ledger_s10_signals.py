@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# Tests for the opt-in signals output of ledger-s10-axes.py (aae-orc-p561b, 12-factor study step 0).
+# Every transcript here is invented. The signals file holds counts per role and session ordinal only: no command
+# text, no hash, no path, no session id. Run: python3 -I sim/tools/test_ledger_s10_signals.py
+import csv, os, sys, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_ledger_s10_axes import MODEL, SCRIPT, run  # noqa: E402
+
+ON = {'LEDGER_SIGNALS': '1'}
+COLS = ['cluster', 'role', 'session_ordinal', 'tool_results', 'bytes_total', 'bytes_check_pass', 'bytes_check_fail',
+        'bytes_other', 'check_runs', 'repeat_runs']
+BUILDER = 'acme-builder-g1-0'
+USAGE = {'input_tokens': 10, 'output_tokens': 5, 'cache_read_input_tokens': 100, 'cache_creation_input_tokens': 0}
+
+
+def use(sid, key, tool, cmd, ts):
+    block = {'type': 'tool_use', 'id': 'tu-%s' % key, 'name': tool,
+             'input': {'command': cmd} if tool == 'Bash' else {'file_path': '/srv/demo/f'}}
+    return {'type': 'assistant', 'timestamp': ts, 'sessionId': sid, 'cwd': '/srv/demo-fleet/a', 'requestId': 'r%s' % key,
+            'uuid': 'u%s' % key, 'message': {'id': 'm%s' % key, 'model': MODEL, 'content': [block], 'usage': USAGE}}
+
+
+def result(sid, key, content, is_error=None, ts='2026-10-05T10:00:30Z'):
+    block = {'type': 'tool_result', 'tool_use_id': 'tu-%s' % key, 'content': content}
+    if is_error is not None:
+        block['is_error'] = is_error
+    return {'type': 'user', 'timestamp': ts, 'sessionId': sid, 'cwd': '/srv/demo-fleet/a', 'uuid': 'ur%s' % key,
+            'message': {'role': 'user', 'content': [block]}}
+
+
+def session(sid, steps, hour=10, name=BUILDER):
+    """steps: (tool, command, result size in bytes, is_error). One tool call and its result per step, in order."""
+    recs = []
+    for i, (tool, cmd, size, err) in enumerate(steps):
+        key = '%s-%d' % (sid, i)
+        ts = '2026-10-05T%02d:%02d:00Z' % (hour, i)
+        recs.append(use(sid, key, tool, cmd, ts))
+        recs.append(result(sid, key, 'x' * size, err, ts='2026-10-05T%02d:%02d:30Z' % (hour, i)))
+    return (sid, name, recs)
+
+
+def sig(res):
+    assert 'signals.csv' in res, 'no signals.csv written; files: %s' % sorted(k for k in res if not k.startswith('_'))
+    return res['signals.csv']
+
+
+def one(sessions, **kw):
+    return sig(run(SCRIPT, sessions, env_extra=ON, **kw))
+
+
+class T(unittest.TestCase):
+    def test_off_by_default_and_rows_unchanged_when_on(self):
+        sessions = [session('s1', [('Bash', 'ax test', 100, False), ('Bash', 'ls', 50, False)])]
+        off = run(SCRIPT, sessions)
+        on = run(SCRIPT, sessions, env_extra=ON)
+        self.assertTrue('signals.csv' not in off, 'signals.csv written with the flag off')
+        self.assertTrue('signals.csv' in on, 'no signals.csv written when LEDGER_SIGNALS=1')
+        for f in off:
+            if not f.startswith('_'):
+                self.assertEqual(off[f], on[f], f)
+
+    def test_header_is_counts_only(self):
+        rows = one([session('s1', [('Bash', 'ax test', 100, False)])])
+        self.assertEqual(list(rows[0].keys()), COLS)
+
+    def test_c1_split_by_pass_fail_other(self):
+        rows = one([session('s1', [('Bash', 'ax test', 1000, False), ('Bash', 'cargo build', 400, True),
+                                   ('Bash', 'ls -la', 100, False)])])
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r['role'], r['session_ordinal']), ('builder', '1'))
+        self.assertEqual((r['tool_results'], r['bytes_total'], r['bytes_check_pass'], r['bytes_check_fail'],
+                          r['bytes_other'], r['check_runs']), ('3', '1500', '1000', '400', '100', '2'))
+
+    def test_missing_error_flag_reads_as_pass(self):
+        rows = one([session('s1', [('Bash', 'ax lint', 70, None)])])
+        self.assertEqual((rows[0]['bytes_check_pass'], rows[0]['bytes_check_fail']), ('70', '0'))
+
+    def test_verb_list_counts_checks_and_only_checks(self):
+        checks = ['ax test', 'ax build', 'ax lint', 'cargo test', 'cargo build --release', 'cargo clippy -- -D warnings',
+                  'go test ./...', 'go build ./cmd/...', 'go vet ./...', 'golangci-lint run', 'cd sub && ax test',
+                  'FOO=1 ax test', '/opt/bin/ax test', 'ax test 2>&1 | tail -5']
+        others = ['git status', 'ls', 'ax claim x', 'cargo run', 'go mod tidy', 'echo ax test', 'cat ax']
+        rows = one([session('s1', [('Bash', c, 10, False) for c in checks + others])])
+        self.assertEqual(rows[0]['check_runs'], str(len(checks)))
+        self.assertEqual(rows[0]['bytes_check_pass'], str(10 * len(checks)))
+        self.assertEqual(rows[0]['bytes_other'], str(10 * len(others)))
+
+    def test_non_bash_tool_results_are_other(self):
+        rows = one([session('s1', [('Read', '', 300, False), ('Bash', 'ax test', 100, False)])])
+        self.assertEqual((rows[0]['bytes_total'], rows[0]['bytes_other'], rows[0]['check_runs']), ('400', '300', '1'))
+
+    def test_size_is_utf8_bytes_of_text_blocks(self):
+        recs = [use('s1', 'a', 'Bash', 'ax test', '2026-10-05T10:00:00Z'),
+                result('s1', 'a', [{'type': 'text', 'text': 'hé'}, {'type': 'image', 'source': 'x' * 999},
+                                   {'type': 'text', 'text': 'ab'}], False)]
+        rows = one([('s1', BUILDER, recs)])
+        self.assertEqual(rows[0]['bytes_total'], '5')
+
+    def test_orphan_result_counts_as_other(self):
+        recs = [result('s1', 'nouse', 'x' * 40, False)]
+        rows = one([('s1', BUILDER, recs)])
+        self.assertEqual((rows[0]['bytes_total'], rows[0]['bytes_other'], rows[0]['check_runs']), ('40', '40', '0'))
+
+    def test_results_outside_the_month_are_not_counted(self):
+        s = session('s1', [('Bash', 'ax test', 100, False)])
+        s[2].append(use('s1', 'late', 'Bash', 'ax test', '2026-11-05T10:00:00Z'))
+        s[2].append(result('s1', 'late', 'x' * 900, False, ts='2026-11-05T10:00:30Z'))
+        rows = one([s])
+        self.assertEqual(rows[0]['bytes_total'], '100')
+
+    def test_only_builder_role_and_ordinals_follow_first_activity(self):
+        a = session('sa', [('Bash', 'ax test', 10, False)], hour=12)
+        b = session('sb', [('Bash', 'ax test', 20, False)], hour=9)
+        c = session('sc', [('Bash', 'ax test', 30, False)], hour=8, name='acme-reviewer-g1-0')
+        d = session('sd', [('Bash', 'ax test', 40, False)], hour=11, name='acme-supervisor-g1-0')
+        rows = one([a, b, c, d])
+        self.assertEqual([(r['role'], r['session_ordinal'], r['bytes_total']) for r in rows],
+                         [('builder', '1', '20'), ('builder', '2', '10')])
+
+    def test_c2_runs_of_three_or_more_identical_failures(self):
+        def runs(steps):
+            return one([session('s1', [('Bash', c, 10, e) for c, e in steps])])[0]['repeat_runs']
+        f = lambda c, n: [(c, True)] * n  # noqa: E731
+        self.assertEqual(runs(f('ax test', 2)), '0')
+        self.assertEqual(runs(f('ax test', 3)), '1')
+        self.assertEqual(runs(f('ax test', 5)), '1')
+        self.assertEqual(runs(f('ax test', 3) + [('ls', False)] + f('ax test', 3)), '2')
+        self.assertEqual(runs(f('ax test', 2) + [('ax test', False)] + f('ax test', 2)), '0')
+        self.assertEqual(runs(f('ax test', 3) + f('ax build', 3)), '2')
+        self.assertEqual(runs([('ls', True)] * 3), '1')
+
+    def test_c2_a_tool_call_between_breaks_the_run(self):
+        steps = [('Bash', 'ax test', 10, True), ('Bash', 'ax test', 10, True), ('Edit', '', 5, False),
+                 ('Bash', 'ax test', 10, True)]
+        self.assertEqual(one([session('s1', steps)])[0]['repeat_runs'], '0')
+
+    def test_c2_passing_repeats_do_not_count(self):
+        self.assertEqual(one([session('s1', [('Bash', 'ax test', 10, False)] * 4)])[0]['repeat_runs'], '0')
+
+    def test_nothing_but_role_and_integers_is_written(self):
+        secret = 'ZZSECRETMARKERZZ'
+        steps = [('Bash', 'cargo test --features %s' % secret, 10, True)] * 3
+        sessions = [('uuid-abc-123', BUILDER, session('uuid-abc-123', steps)[2])]
+        res = run(SCRIPT, sessions, env_extra=ON)
+        rows = sig(res)
+        for r in rows:
+            for k, v in r.items():
+                if k == 'role':
+                    self.assertEqual(v, 'builder')
+                elif k == 'cluster':
+                    self.assertEqual(v, 'demo')
+                else:
+                    self.assertTrue(v.isdigit(), (k, v))
+        for name, body in res.items():
+            if name.startswith('_'):
+                continue
+            text = body if isinstance(body, str) else repr(body)
+            for needle in (secret, 'uuid-abc-123', '/srv/demo-fleet', 'cargo'):
+                self.assertNotIn(needle, text, name)
+
+    def test_stats_file_reads_c1_and_c2_with_study_thresholds(self):
+        s1 = session('s1', [('Bash', 'ax test', 1000, False), ('Bash', 'ls', 1000, False)], hour=9)
+        s2 = session('s2', [('Bash', 'ls', 1000, False)] + [('Bash', 'ax test', 10, True)] * 3, hour=10)
+        res = run(SCRIPT, [s1, s2], env_extra=ON)
+        self.assertTrue('signals-stats.csv' in res, 'no signals-stats.csv written')
+        by = {r['item']: r for r in res['signals-stats.csv']}
+        c1 = by['C1 passing-check share of builder tool-result bytes']
+        self.assertEqual((c1['unit'], c1['n'], c1['median'], c1['p25'], c1['p75']), ('percent', '2', '25', '12.5', '37.5'))
+        self.assertIn('5 percent', c1['study_threshold'])
+        c2 = by['C2 runs of 3 or more identical failing commands per session']
+        self.assertEqual((c2['unit'], c2['n'], c2['median'], c2['p25'], c2['p75']), ('runs', '2', '0.5', '0.25', '0.75'))
+        self.assertIn('1 per 10 sessions', c2['study_threshold'])
+
+    def test_stats_n_is_zero_not_a_number_with_no_builder_sessions(self):
+        res = run(SCRIPT, [session('s1', [('Bash', 'ax test', 10, False)], name='acme-reviewer-g1-0')], env_extra=ON)
+        self.assertTrue('signals-stats.csv' in res, 'no signals-stats.csv written')
+        c1 = [r for r in res['signals-stats.csv'] if r['item'].startswith('C1')][0]
+        self.assertEqual((c1['n'], c1['median'], c1['p25'], c1['p75']), ('0', 'n/a', 'n/a', 'n/a'))
+
+
+if __name__ == '__main__':
+    unittest.main()
