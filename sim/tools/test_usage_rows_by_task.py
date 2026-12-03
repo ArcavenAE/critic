@@ -84,11 +84,32 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(self.reqs(got, 'I-1', 'interval'), 1)
         self.assertEqual(self.reqs(got, '', 'none'), 1)
 
-    def test_an_interval_with_no_end_runs_on_and_is_counted(self):
+    def test_an_interval_with_no_end_runs_on_under_its_own_task_source_and_is_counted(self):
         entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='aae/demo-builder-g1-0')]
         got, r = self.run_join([row('2026-12-01T10:30:00Z'), row('2026-12-05T10:30:00Z')], entries)
-        self.assertEqual(self.reqs(got, 'I-1', 'interval'), 2)
+        self.assertEqual(self.reqs(got, 'I-1', 'interval-open'), 2)
+        self.assertNotIn(('I-1', 'interval'), got)
         self.assertIn('rows_in_open_intervals=2', r.stderr)
+
+    def test_the_open_interval_share_prints_beside_the_unassigned_share(self):
+        entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='aae/demo-builder-g1-0'),
+                   entry(2, '2026-12-01T11:00:00Z', task='I-2', session='aae/demo-builder-g1-0')]
+        rows = [row('2026-12-01T09:00:00Z'), row('2026-12-01T10:30:00Z'), row('2026-12-01T11:30:00Z'), row('2026-12-01T11:40:00Z')]
+        got, _ = self.run_join(rows, entries)
+        self.assertEqual(self.cell(got, 'I-2', 'interval-open')['share_requests'], '0.5000')
+        self.assertEqual(self.cell(got, 'I-2', 'interval-open')['share_list_usd'], '0.5000')
+        self.assertEqual(self.cell(got, '', 'none')['share_requests'], '0.2500')
+        self.assertEqual(self.cell(got, 'I-1', 'interval')['share_requests'], '0.2500')
+
+    def test_two_tasks_open_at_the_same_second_the_one_opened_last_takes_the_request(self):
+        # R3: "a request goes to the one opened last". One seat's intervals end at its next entry, so two are open
+        # together only when two entries share a stamp; the later entry in the log was opened last
+        entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='aae/demo-builder-g1-0'),
+                   entry(2, '2026-12-01T10:00:00Z', task='I-2', session='aae/demo-builder-g1-0'),
+                   entry(3, '2026-12-01T11:00:00Z', session='aae/demo-builder-g1-0')]
+        got, _ = self.run_join([row('2026-12-01T10:30:00Z')], entries)
+        self.assertEqual(self.reqs(got, 'I-2', 'interval'), 1)
+        self.assertNotIn(('I-1', 'interval'), got)
 
     def test_an_entry_whose_session_is_unresolved_opens_nothing(self):
         entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='unresolved')]
