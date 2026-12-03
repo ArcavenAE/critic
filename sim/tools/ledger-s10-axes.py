@@ -646,6 +646,10 @@ if SPLITOF:
     wr('director-split-bridge.csv',['cluster','parent','line','row','requests','usd_micro'],srows)
 wr('daily-by-model.csv',['cluster','day','model','requests','list_usd','unpriced'],
    [[CLUSTER,d,m,c['requests'],round(c['usd_micro']/1e6,2),c['unpriced']] for (d,m),c in sorted(daily.items())])
+if os.environ.get('LEDGER_SIGNALS')=='1':
+    # STUB (p561b red gate): headers only, nothing computed.
+    wr('signals.csv',['cluster','role','session_ordinal','tool_results','bytes_total','bytes_check_pass','bytes_check_fail','bytes_other','check_runs','repeat_runs'],[])
+    wr('signals-stats.csv',['cluster','item','unit','n','median','p25','p75','study_threshold'],[])
 def signin():
     cfg=os.path.dirname(root.rstrip('/'))
     for f in (cfg+'/.claude.json',HOME+'/.claude.json' if cfg==HOME+'/.claude' else None):

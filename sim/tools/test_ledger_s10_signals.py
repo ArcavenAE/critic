@@ -43,6 +43,7 @@ def session(sid, steps, hour=10, name=BUILDER):
 
 def sig(res):
     assert 'signals.csv' in res, 'no signals.csv written; files: %s' % sorted(k for k in res if not k.startswith('_'))
+    assert res['signals.csv'], 'signals.csv has a header and no rows'
     return res['signals.csv']
 
 
@@ -167,6 +168,8 @@ class T(unittest.TestCase):
         res = run(SCRIPT, [s1, s2], env_extra=ON)
         self.assertTrue('signals-stats.csv' in res, 'no signals-stats.csv written')
         by = {r['item']: r for r in res['signals-stats.csv']}
+        for item in ('C1 passing-check share of builder tool-result bytes', 'C2 runs of 3 or more identical failing commands per session'):
+            self.assertIn(item, by, 'no stats row for ' + item)
         c1 = by['C1 passing-check share of builder tool-result bytes']
         self.assertEqual((c1['unit'], c1['n'], c1['median'], c1['p25'], c1['p75']), ('percent', '2', '25', '12.5', '37.5'))
         self.assertIn('5 percent', c1['study_threshold'])
@@ -177,7 +180,9 @@ class T(unittest.TestCase):
     def test_stats_n_is_zero_not_a_number_with_no_builder_sessions(self):
         res = run(SCRIPT, [session('s1', [('Bash', 'ax test', 10, False)], name='acme-reviewer-g1-0')], env_extra=ON)
         self.assertTrue('signals-stats.csv' in res, 'no signals-stats.csv written')
-        c1 = [r for r in res['signals-stats.csv'] if r['item'].startswith('C1')][0]
+        c1s = [r for r in res['signals-stats.csv'] if r['item'].startswith('C1')]
+        self.assertEqual(len(c1s), 1, 'no C1 row in signals-stats.csv')
+        c1 = c1s[0]
         self.assertEqual((c1['n'], c1['median'], c1['p25'], c1['p75']), ('0', 'n/a', 'n/a', 'n/a'))
 
 
