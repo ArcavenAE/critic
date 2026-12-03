@@ -136,6 +136,11 @@ class T(unittest.TestCase):
         self.assertEqual(got[1], want[1])
         self.assertEqual(got[0], '0')
 
+    def test_only_the_named_wrappers_are_stripped(self):
+        others = ['sudo go test ./...', 'nohup go test ./...', 'xargs go test', "bash -c 'go test ./...'"]
+        got, want = self._split([], others)
+        self.assertEqual((got[0], got[1]), ('0', want[1]))
+
     def test_c2_identity_is_the_command_after_wrapper_stripping(self):
         mixed = ['go test ./pkg', 'env -i HOME=/x go test ./pkg', 'timeout 60 go test ./pkg']
         rows = one([session('s1', [('Bash', c, 10, True) for c in mixed])])

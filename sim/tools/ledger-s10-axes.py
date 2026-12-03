@@ -119,6 +119,8 @@
 # percent of the session's tool-result bytes) and C2 (repeat runs), with the study's reading beside each, which is no gate.
 # Read and not stored: each result's size and error flag, and each Bash command (its segments' first words for the verb list,
 # and a hash of the whole command held in memory to find repeats). No command text, hash, path or session id is written.
+# The verb list (CHECKS) is matched after stripping env, timeout, nice, time and a cargo +toolchain word, and only those. The repeat
+# identity is the command after the same stripping, with environment assignment values dropped (HOME=/x and HOME=/y are one command).
 # by-token-class.csv splits this host's list price by token class (input, cache write, cache read, output): requests is the
 # count of priced requests that carry tokens of that class, list_usd the tokens times the price the script already applies
 # (cache write is the 5 minute and the 1 hour tokens together). A request whose model has no price is in neither column.
@@ -311,12 +313,50 @@ def agent_type(f):
 # command kept in memory to find repeats). signals.csv holds counts per role and session ordinal, and no command text, no hash,
 # no path and no session id. CHECKS is the verb list: a Bash segment that starts with one of these words is a test, build or lint run.
 SIGNALS=os.environ.get('LEDGER_SIGNALS')=='1'
-CHECKS=[('ax','test'),('ax','build'),('ax','lint'),('cargo','test'),('cargo','build'),('cargo','clippy'),('go','test'),('go','build'),('go','vet'),('golangci-lint',)]
+CHECKS=[('ax','test'),('ax','build'),('ax','lint'),('cargo','test'),('cargo','build'),('cargo','clippy'),('cargo','fmt'),('cargo','check'),
+        ('go','test'),('go','build'),('go','vet'),('gofmt','-l'),('golangci-lint',),('pytest',),('python3','-m','unittest'),('python3','-m','pytest'),
+        ('python3','test_file'),('just','test'),('just','ci'),('just','validate'),('just','lint'),('just','check'),('make','test'),('make','check'),('make','lint')]
 SIGTU={}; SIGRES=collections.defaultdict(list); SIGFIRST={}; SIGSEQ=[0]
 def sig_note(sid,ts):
     if sid and (sid not in SIGFIRST or ts<SIGFIRST[sid]): SIGFIRST[sid]=ts
-def is_check(cmd):
-    return any(sg[:len(v)]==v for sg in segments(cmd) for v in CHECKS)
+SIGENV=re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+SIGDUR=re.compile(r'^[0-9.]+[smhd]?$')
+def sig_segs(cmd):
+    # The words of each segment of a Bash command after leading environment assignments and these wrappers only: env (its options, -u NAME,
+    # and assignments), timeout (its options, -k and -s with their argument, and the duration), nice (-n N or -N), time (its options), and a
+    # cargo +toolchain word. Any other leading word (sudo, nohup, xargs, bash -c) is left, so a command behind it is not a check.
+    # Assignment values are dropped here, so HOME=/x and HOME=/y spellings of one command are one command.
+    out=[]
+    for sgm in SEGSPLIT.split(cmd):
+        w=sgm.replace('(',' ').replace(')',' ').split()
+        while True:
+            while w and (SIGENV.match(w[0]) or w[0] in ('do','then','else','{','!')): w=w[1:]
+            if not w: break
+            h=w[0].rsplit('/',1)[-1]; i=1
+            if h=='env':
+                while i<len(w) and (w[i].startswith('-') or SIGENV.match(w[i])): i+=2 if w[i] in ('-u','-C','-S') else 1
+            elif h=='timeout':
+                while i<len(w) and w[i].startswith('-'): i+=2 if w[i] in ('-k','-s') else 1
+                if i<len(w) and SIGDUR.match(w[i]): i+=1
+            elif h=='nice':
+                if i<len(w) and w[i]=='-n': i+=2
+                elif i<len(w) and re.match(r'^-[0-9]+$',w[i]): i+=1
+            elif h=='time':
+                while i<len(w) and w[i].startswith('-'): i+=1
+            else: break
+            w=w[i:]
+        if not w: continue
+        w[0]=w[0].rsplit('/',1)[-1]
+        if w[0]=='cargo' and len(w)>1 and w[1].startswith('+'): w=[w[0]]+w[2:]
+        if w[0] in ('python','python3'):
+            rest=w[1:]
+            while rest and rest[0].startswith('-') and rest[0]!='-m': rest=rest[1:]
+            if rest[:1]==['-m'] and len(rest)>1: w=['python3','-m',rest[1]]
+            elif rest and re.match(r'^test_[^/]*\.py$',rest[0].rsplit('/',1)[-1]): w=['python3','test_file']
+        out.append(tuple(w))
+    return out
+def is_check(sgs):
+    return any(sg[:len(v)]==v for sg in sgs for v in CHECKS)
 def result_size(c):
     # UTF-8 bytes of the text in a tool_result's content; a non-text block (an image) counts 0
     if isinstance(c,str): return len(c.encode('utf-8','replace'))
@@ -360,7 +400,7 @@ for f in glob.glob(root+'/**/*.jsonl',recursive=True):
                     if SIGNALS and b.get('id') and not (sub or r.get('isSidechain')):
                         cmd=(b.get('input') or {}).get('command') if isinstance(b.get('input'),dict) else None
                         cmd=cmd if b.get('name')=='Bash' and isinstance(cmd,str) else None
-                        SIGSEQ[0]+=1; SIGTU[b['id']]=(r.get('sessionId'),SIGSEQ[0],cmd is not None and is_check(cmd),H(cmd) if cmd is not None else None)
+                        SIGSEQ[0]+=1; sgs=sig_segs(cmd) if cmd is not None else []; SIGTU[b['id']]=(r.get('sessionId'),SIGSEQ[0],is_check(sgs),H(' && '.join(' '.join(x) for x in sgs)) if cmd is not None else None)
                         sig_note(r.get('sessionId'),ts)
                     if DSIG: newblocks.append(sig_block(b))
                     toolcalls[r.get('sessionId')]['n']+=1
