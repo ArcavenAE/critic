@@ -2,7 +2,7 @@
 # Tests for the opt-in signals output of ledger-s10-axes.py (aae-orc-p561b, 12-factor study step 0).
 # Every transcript here is invented. The signals file holds counts per role and session ordinal only: no command
 # text, no hash, no path, no session id. Run: python3 -I sim/tools/test_ledger_s10_signals.py
-import csv, os, sys, unittest
+import csv, os, re, sys, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -12,6 +12,11 @@ ON = {'LEDGER_SIGNALS': '1'}
 COLS = ['cluster', 'role', 'session_ordinal', 'tool_results', 'bytes_total', 'bytes_check_pass', 'bytes_check_fail',
         'bytes_other', 'check_runs', 'repeat_runs']
 BUILDER = 'acme-builder-g1-0'
+STAT_ITEMS = ('C1 passing-check share of builder tool-result bytes',
+              'C2 runs of 3 or more identical failing commands per session')
+THRESHOLDS = ('study reading: above about 5 percent; a reading, not a gate',
+              'study reading: above 1 per 10 sessions; a reading, not a gate')
+NUMBER = re.compile(r'^[0-9]+(\.[0-9]+)?$')
 USAGE = {'input_tokens': 10, 'output_tokens': 5, 'cache_read_input_tokens': 100, 'cache_creation_input_tokens': 0}
 
 
@@ -155,11 +160,22 @@ class T(unittest.TestCase):
                     self.assertEqual(v, 'demo')
                 else:
                     self.assertTrue(v.isdigit(), (k, v))
+        # signals-stats.csv: every cell is a fixed label, a number, 'n/a' or the fixed threshold text
+        self.assertTrue(res.get('signals-stats.csv'), 'signals-stats.csv has no rows')
+        for r in res['signals-stats.csv']:
+            self.assertEqual(r['cluster'], 'demo')
+            self.assertIn(r['item'], STAT_ITEMS)
+            self.assertIn(r['unit'], ('percent', 'runs'))
+            self.assertTrue(r['n'].isdigit(), r['n'])
+            for k in ('median', 'p25', 'p75'):
+                self.assertTrue(r[k] == 'n/a' or NUMBER.match(r[k]), (k, r[k]))
+            self.assertIn(r['study_threshold'], THRESHOLDS)
+        # the two underscore keys are not output files: _cr lists files with a carriage return, _stderr is the run's stderr.
+        # Neither is skipped here: the first must be empty and the second is scanned like every file.
+        self.assertEqual(res['_cr'], [])
         for name, body in res.items():
-            if name.startswith('_'):
-                continue
             text = body if isinstance(body, str) else repr(body)
-            for needle in (secret, 'uuid-abc-123', '/srv/demo-fleet', 'cargo'):
+            for needle in (secret, 'uuid-abc-123', '/srv/demo-fleet', 'cargo', 'ax test'):
                 self.assertNotIn(needle, text, name)
 
     def test_stats_file_reads_c1_and_c2_with_study_thresholds(self):

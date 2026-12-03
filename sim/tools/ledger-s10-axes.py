@@ -297,6 +297,21 @@ def agent_type(f):
         except Exception: pass
         _stypes[f]=t
     return _stypes[f]
+# Builder signals (aae-orc-p561b), opt-in with LEDGER_SIGNALS=1 and off by default. Reads, and does not store: each tool_result's
+# size and error flag, and the command of each Bash call (its segments' first words to tell a check run, and a hash of the whole
+# command kept in memory to find repeats). signals.csv holds counts per role and session ordinal, and no command text, no hash,
+# no path and no session id. CHECKS is the verb list: a Bash segment that starts with one of these words is a test, build or lint run.
+SIGNALS=os.environ.get('LEDGER_SIGNALS')=='1'
+CHECKS=[('ax','test'),('ax','build'),('ax','lint'),('cargo','test'),('cargo','build'),('cargo','clippy'),('go','test'),('go','build'),('go','vet'),('golangci-lint',)]
+SIGTU={}; SIGRES=collections.defaultdict(list); SIGFIRST={}; SIGSEQ=[0]
+def sig_note(sid,ts):
+    if sid and (sid not in SIGFIRST or ts<SIGFIRST[sid]): SIGFIRST[sid]=ts
+def is_check(cmd):
+    return any(sg[:len(v)]==v for sg in segments(cmd) for v in CHECKS)
+def result_size(c):
+    # UTF-8 bytes of the text in a tool_result's content; a non-text block (an image) counts 0
+    if isinstance(c,str): return len(c.encode('utf-8','replace'))
+    return sum(len((x.get('text') or '').encode('utf-8','replace')) for x in (c or []) if isinstance(x,dict) and x.get('type')=='text' and isinstance(x.get('text'),str))
 names={}; msgs={}; rid_n=set(); recs=0; skills=collections.defaultdict(set); toolcalls=collections.defaultdict(collections.Counter); seen_tu=set()
 for f in glob.glob(root+'/**/*.jsonl',recursive=True):
     sub='/subagents/' in f
@@ -311,6 +326,11 @@ for f in glob.glob(root+'/**/*.jsonl',recursive=True):
                 c=(r.get('message') or {}).get('content')
                 text=c if isinstance(c,str) else ' '.join(str(x.get('text') or '') for x in (c or []) if isinstance(x,dict) and x.get('type')=='text')
                 if (r.get('timestamp') or '').startswith(WINDOW) and r.get('sessionId') and SLASHDIR.search(text): skills[r['sessionId']].add('director')
+                if SIGNALS and (r.get('timestamp') or '').startswith(WINDOW) and r.get('sessionId') and not (sub or r.get('isSidechain')):
+                    for b in (c if isinstance(c,list) else []):
+                        if isinstance(b,dict) and b.get('type')=='tool_result':
+                            SIGRES[r['sessionId']].append((b.get('tool_use_id'),result_size(b.get('content')),bool(b.get('is_error'))))
+                            sig_note(r['sessionId'],r['timestamp'])
                 continue
             if t!='assistant': continue
             ts=r.get('timestamp') or ''
@@ -328,6 +348,11 @@ for f in glob.glob(root+'/**/*.jsonl',recursive=True):
                     key=(mid,b['id']) if b.get('id') else ('noid',mid,r.get('uuid'),i)
                     if key in seen_tu: continue
                     seen_tu.add(key)
+                    if SIGNALS and b.get('id') and not (sub or r.get('isSidechain')):
+                        cmd=(b.get('input') or {}).get('command') if isinstance(b.get('input'),dict) else None
+                        cmd=cmd if b.get('name')=='Bash' and isinstance(cmd,str) else None
+                        SIGSEQ[0]+=1; SIGTU[b['id']]=(r.get('sessionId'),SIGSEQ[0],cmd is not None and is_check(cmd),H(cmd) if cmd is not None else None)
+                        sig_note(r.get('sessionId'),ts)
                     if DSIG: newblocks.append(sig_block(b))
                     toolcalls[r.get('sessionId')]['n']+=1
                     if str(b.get('name') or '').startswith(DIRPREFIX): toolcalls[r.get('sessionId')]['director']+=1
@@ -646,16 +671,40 @@ if SPLITOF:
     wr('director-split-bridge.csv',['cluster','parent','line','row','requests','usd_micro'],srows)
 wr('daily-by-model.csv',['cluster','day','model','requests','list_usd','unpriced'],
    [[CLUSTER,d,m,c['requests'],round(c['usd_micro']/1e6,2),c['unpriced']] for (d,m),c in sorted(daily.items())])
-if os.environ.get('LEDGER_SIGNALS')=='1':
-    # STUB (p561b red gate): one all-zero row per builder session, and one empty stats row per item. Nothing is computed.
-    _first={}
-    for e in msgs.values(): _first[e['sid']]=min(_first.get(e['sid'],e['ts']),e['ts'])
-    _b=sorted((_first.get(sid,'9'),sid) for sid in names if seat(sid)[2]=='builder')
-    wr('signals.csv',['cluster','role','session_ordinal','tool_results','bytes_total','bytes_check_pass','bytes_check_fail','bytes_other','check_runs','repeat_runs'],
-       [[CLUSTER,'builder',n,0,0,0,0,0,0,0] for n,_ in enumerate(_b,1)])
+if SIGNALS:
+    # One row per builder session, ordinal by the session's first tool activity, never its id. A request's tool_result is joined to its
+    # tool_use by id; a result with no matching call counts in the total and as other. A run is 3 or more consecutive tool calls of one
+    # session that are the same failing Bash command (any other tool call, a pass or a different command ends it).
+    calls=collections.defaultdict(list)
+    for tid,(sid,sq,chk,h) in SIGTU.items(): calls[sid].append((sq,tid,chk,h))
+    sigsess=[sid for sid in set(SIGFIRST) if seat(sid)[2]=='builder']
+    srows=[]; c1=[]; c2=[]
+    for n,sid in enumerate(sorted(sigsess,key=lambda x:(SIGFIRST[x],x)),1):
+        tot=pas=fal=chk=0; failed={}
+        for tid,size,err in SIGRES.get(sid,[]):
+            tot+=size; tu=SIGTU.get(tid)
+            if tid in SIGTU and tu[0]==sid and tu[2]:
+                chk+=1
+                if err: fal+=size
+                else: pas+=size
+            if err: failed[tid]=True
+        reps=0; run=0; prev=None
+        for sq,tid,_,h in sorted(calls.get(sid,[])):
+            key=h if h is not None and failed.get(tid) else None
+            if key is not None and key==prev: run+=1
+            else:
+                if run>=3: reps+=1
+                run=1 if key is not None else 0
+            prev=key
+        if run>=3: reps+=1
+        srows.append([CLUSTER,'builder',n,len(SIGRES.get(sid,[])),tot,pas,fal,tot-pas-fal,chk,reps])
+        if tot>0: c1.append(100*pas/tot)
+        c2.append(reps)
+    wr('signals.csv',['cluster','role','session_ordinal','tool_results','bytes_total','bytes_check_pass','bytes_check_fail','bytes_other','check_runs','repeat_runs'],srows)
+    # The thresholds are the study's readings and no gate (SOUL section 8).
     wr('signals-stats.csv',['cluster','item','unit','n','median','p25','p75','study_threshold'],
-       [[CLUSTER,'C1 passing-check share of builder tool-result bytes','percent',0,'','','',''],
-        [CLUSTER,'C2 runs of 3 or more identical failing commands per session','runs',0,'','','','']])
+       [stat_row('C1 passing-check share of builder tool-result bytes','percent',c1)+['study reading: above about 5 percent; a reading, not a gate'],
+        stat_row('C2 runs of 3 or more identical failing commands per session','runs',c2)+['study reading: above 1 per 10 sessions; a reading, not a gate']])
 def signin():
     cfg=os.path.dirname(root.rstrip('/'))
     for f in (cfg+'/.claude.json',HOME+'/.claude.json' if cfg==HOME+'/.claude' else None):
