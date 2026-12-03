@@ -51,7 +51,7 @@ The seat's reply, a third end of an interval in the paper, is not used: neither 
 | `synthetic` | the model is `<synthetic>`. The ledger skips such requests before it writes rows, so this holds nothing from this writer; it keeps the split equal to the ledger's own order for rows from any other |
 | `api error` | the row's `error` flag |
 | `subagent` | `source_class` is `subagent`, and by the two rules above not an error and not synthetic. This is the old ledger's "subagent work" row. It is broken out by `subagent_type`, and a row whose `subagent_type` is null prints under a blank type, a gap and never a zero; the count goes to stderr as `subagent_type_missing`. A subagent file with no readable meta record prints under the blank type |
-| `hub wait` | the row names tools and every one is `wait_for_message` or `inbox_summary` under either director tool prefix |
+| `hub wait` | the row names tools and every one is `wait_for_message` or `inbox_summary` under either director tool prefix. This is not the old ledger's "hub wait (bus polling)" row: the ledger runs its director test before its hub wait test, so a director session's pure-wait requests sit in the ledger's director class and land in `hub wait` here. This component can exceed the ledger's row by that amount; unlike the subagent rows, the two are not equal |
 | `startup` | `cold_start` |
 | `rebuild` | `cache_death` |
 | `steady work` | the rest |
