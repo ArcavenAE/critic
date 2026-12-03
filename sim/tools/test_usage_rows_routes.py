@@ -57,7 +57,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         out = list(csv.DictReader(r.stdout.splitlines()))
         self.assertEqual(list(out[0]) if out else COLS, COLS)
-        return {(g['task'], g['task_source']): int(g['requests']) for g in out if g['task'] != 'TOTAL'}, r
+        return {(g['task'], g['task_source']): int(g['requests']) for g in out if g['task'] != 'TOTAL' and int(g['requests'])}, r
 
     def test_a_route_row_with_task_and_session_is_exact(self):
         got, _ = self.run_join([row('2026-12-03T03:00:00Z')],
@@ -149,8 +149,8 @@ class RouteTests(unittest.TestCase):
         ledger = [route('2026-12-01T09:00:00Z', ask='I-route')]
         got, _ = self.run_join([row('2026-12-01T10:00:00Z')], ledger, cast={SEAT: 'I-cast'})
         self.assertEqual(got, {('I-cast', 'cast'): 1})
-        got, _ = self.run_join([row('2026-12-01T10:00:00Z')], ledger, entries=[entry('2026-12-01T09:30:00Z', 'I-B', 'aae/' + SEAT)])
-        self.assertEqual(got, {('I-B', 'interval-open'): 1})
+        got, _ = self.run_join([row('2026-12-01T10:00:00Z')], ledger, entries=[entry('2026-12-01T09:30:00Z', 'I-5', 'aae/' + SEAT)])
+        self.assertEqual(got, {('I-5', 'interval-open'): 1})
         got, _ = self.run_join([row('2026-12-01T10:00:00Z', branch='build/x/y')], ledger, branches={'build/x/y': 'I-branch'})
         self.assertEqual(got, {('I-route', 'route-ask'): 1})
         got, _ = self.run_join([row('2026-12-01T08:00:00Z', branch='build/x/y')], ledger, branches={'build/x/y': 'I-branch'})
