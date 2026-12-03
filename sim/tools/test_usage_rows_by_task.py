@@ -185,6 +185,39 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(self.reqs(got, 'I-1', 'interval-open'), 1)
         self.assertEqual(int(self.cell(got, 'TOTAL', '')['requests']), 1)
 
+    def test_a_heading_and_a_task_pasted_into_an_outcome_note_print_nothing_that_is_not_an_id(self):
+        # director's `relay-log outcome` writes the note unquoted, so these lines sit outside the quoted text
+        note = ('### R-1 outcome (2026-12-01T10:05:00Z)\nSECRET-NOTE-TEXT\n## R-9 (2026-12-01T10:06:00Z) -> x\n'
+                '**Task:** SECRET-NOT-AN-ID\n**Session:** aae/demo-builder-g1-0\n')
+        entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='aae/demo-builder-g1-0') + note]
+        got, r = self.run_join([row('2026-12-01T10:30:00Z')], entries)
+        self.assertNotIn('SECRET', r.stdout + r.stderr)
+        self.assertNotIn('NOT-AN-ID', r.stdout + r.stderr)
+
+    def test_a_task_is_taken_only_in_the_shape_of_an_ask_id(self):
+        entries = [entry(1, '2026-12-01T10:00:00Z', task='I-5 SECRET-TRAILING-TEXT', session='aae/demo-builder-g1-0'),
+                   entry(2, '2026-12-01T10:10:00Z', task='i-5', session='aae/demo-builder-g1-0')]
+        got, r = self.run_join([row('2026-12-01T10:05:00Z'), row('2026-12-01T10:15:00Z')], entries)
+        self.assertEqual(self.reqs(got, '', 'none'), 2)
+        self.assertNotIn('SECRET', r.stdout + r.stderr)
+
+    def test_a_session_is_taken_only_in_the_shape_of_a_session_key(self):
+        entries = [entry(1, '2026-12-01T10:00:00Z', task='I-3', session='not a session SECRET-SESSION-TEXT')]
+        got, r = self.run_join([row('2026-12-01T10:05:00Z')], entries)
+        self.assertEqual(self.reqs(got, '', 'none'), 1)
+        self.assertIn('unresolved_entries=1', r.stderr)
+        self.assertNotIn('SECRET', r.stdout + r.stderr)
+
+    def test_an_ask_closed_and_sent_again_ends_each_interval_at_its_own_close(self):
+        entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='aae/demo-builder-g1-0'),
+                   entry(2, '2026-12-01T11:00:00Z', task='I-1', session='aae/demo-builder-g1-0')]
+        asks = [{'event': 'close', 'ask_id': 'I-1', 'closed_at': '2026-12-01T10:30:00Z'},
+                {'event': 'close', 'ask_id': 'I-1', 'closed_at': '2026-12-01T11:30:00Z'}]
+        rows = [row('2026-12-01T10:15:00Z'), row('2026-12-01T10:45:00Z'), row('2026-12-01T11:15:00Z'), row('2026-12-01T11:45:00Z')]
+        got, _ = self.run_join(rows, entries, asks=asks)
+        self.assertEqual(self.reqs(got, 'I-1', 'interval'), 2)
+        self.assertEqual(self.reqs(got, '', 'none'), 2)
+
     def test_a_row_exactly_at_the_dispatch_second_belongs_to_the_new_interval(self):
         entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='aae/demo-builder-g1-0'),
                    entry(2, '2026-12-01T11:00:00Z', task='I-2', session='aae/demo-builder-g1-0')]
