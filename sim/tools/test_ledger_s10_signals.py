@@ -113,6 +113,38 @@ class T(unittest.TestCase):
         rows = one([session('s1', steps)])
         self.assertEqual((rows[0]['check_runs'], rows[0]['bytes_check_fail'], rows[0]['repeat_runs']), ('3', '30', '1'))
 
+    def _split(self, checks, others):
+        rows = one([session('s1', [('Bash', c, 10, False) for c in checks + others])])
+        return (rows[0]['check_runs'], rows[0]['bytes_other']), (str(len(checks)), str(10 * len(others)))
+
+    def test_wrapper_options_are_stripped(self):
+        checks = ['env -u FOO go test ./...', 'env -i -u FOO HOME=/x go test ./...', 'timeout -k 5 60 go test ./...',
+                  'timeout -s KILL 60 go test ./...', 'timeout 1m go test ./...', 'nice go test ./...',
+                  'nice -n 5 go test ./...', 'time -p go test ./...', 'time go test ./...']
+        got, want = self._split(checks, [])
+        self.assertEqual(got[0], want[0])
+
+    def test_cargo_toolchain_with_other_verbs(self):
+        checks = ['cargo +nightly build', 'cargo +1.99.1 clippy', 'cargo +stable check', 'cargo +stable test']
+        others = ['cargo +nightly run', 'cargo +stable doc', 'cargo +nightly']
+        got, want = self._split(checks, others)
+        self.assertEqual(got, want)
+
+    def test_a_wrapper_with_a_non_check_command_is_not_a_check(self):
+        others = ['nice ls', 'timeout -k 5 60 ls', 'env -u FOO ls', 'time -p ls', 'nice -n 5 echo go test']
+        got, want = self._split([], others)
+        self.assertEqual(got[1], want[1])
+        self.assertEqual(got[0], '0')
+
+    def test_c2_identity_is_the_command_after_wrapper_stripping(self):
+        mixed = ['go test ./pkg', 'env -i HOME=/x go test ./pkg', 'timeout 60 go test ./pkg']
+        rows = one([session('s1', [('Bash', c, 10, True) for c in mixed])])
+        self.assertEqual((rows[0]['check_runs'], rows[0]['repeat_runs']), ('3', '1'))
+
+    def test_c2_different_arguments_are_different_commands(self):
+        rows = one([session('s1', [('Bash', c, 10, True) for c in ('go test ./a', 'go test ./b', 'go test ./a')])])
+        self.assertEqual((rows[0]['check_runs'], rows[0]['repeat_runs']), ('3', '0'))
+
     def test_non_bash_tool_results_are_other(self):
         rows = one([session('s1', [('Read', '', 300, False), ('Bash', 'ax test', 100, False)])])
         self.assertEqual((rows[0]['bytes_total'], rows[0]['bytes_other'], rows[0]['check_runs']), ('400', '300', '1'))
