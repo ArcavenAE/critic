@@ -121,6 +121,9 @@
 # and a hash of the whole command held in memory to find repeats). No command text, hash, path or session id is written.
 # The verb list (CHECKS) is matched after stripping env, timeout, nice, time and a cargo +toolchain word, and only those. The repeat
 # identity is the command after the same stripping, with environment assignment values dropped (HOME=/x and HOME=/y are one command).
+# The strip also passes over do, then, else, {, !, parentheses, a command's path prefix, and python's options before -m. A command is split
+# into segments on && || ; | and newlines without reading quotes, so a quoted ; or && inside an argument can split a segment, and a command
+# behind it can then read as a check (bash -c 'a; go test' counts the go test). This is a known limit of a verb list read from text.
 # by-token-class.csv splits this host's list price by token class (input, cache write, cache read, output): requests is the
 # count of priced requests that carry tokens of that class, list_usd the tokens times the price the script already applies
 # (cache write is the 5 minute and the 1 hour tokens together). A request whose model has no price is in neither column.
@@ -753,7 +756,7 @@ if SIGNALS:
     # The thresholds are the study's readings and no gate (SOUL section 8).
     wr('signals-stats.csv',['cluster','item','unit','n','median','p25','p75','study_threshold'],
        [stat_row('C1 passing-check share of builder tool-result bytes','percent',c1)+['study reading: above about 5 percent; a reading, not a gate'],
-        stat_row('C2 runs of 3 or more identical failing commands per session','runs',c2)+['study reading: above 1 per 10 sessions; a reading, not a gate']])
+        stat_row('C2 runs of 3 or more consecutive identical failing commands per session','runs',c2)+['study reading: above 1 per 10 sessions; a reading, not a gate']])
 def signin():
     cfg=os.path.dirname(root.rstrip('/'))
     for f in (cfg+'/.claude.json',HOME+'/.claude.json' if cfg==HOME+'/.claude' else None):
