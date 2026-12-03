@@ -282,6 +282,21 @@ def raw_usage(u,cc):
     cw=u.get('cache_creation_input_tokens'); w1=cc.get('ephemeral_1h_input_tokens'); w5=cc.get('ephemeral_5m_input_tokens')
     if w5 is None and cw is not None: w5=max(cw-(w1 or 0),0)
     return {'in':u.get('input_tokens'),'cr':u.get('cache_read_input_tokens'),'cw5':w5,'cw1':w1,'out':u.get('output_tokens')}
+AGENT_TYPE=re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,63}')
+_stypes={}
+def agent_type(f):
+    # A subagent file's type is the agentType of its sibling <name>.meta.json. Only that one key is read, and only a plain name
+    # is kept: the record's other keys (a description among them) are never read into a row, and a type that is not a plain
+    # name is dropped. No sibling, an unreadable one or a missing key is None, never a guess.
+    if f not in _stypes:
+        t=None
+        try:
+            with open(f[:-len('.jsonl')]+'.meta.json','rb') as mh: m=json.load(mh)
+            v=m.get('agentType') if isinstance(m,dict) else None
+            if isinstance(v,str) and AGENT_TYPE.fullmatch(v): t=v
+        except Exception: pass
+        _stypes[f]=t
+    return _stypes[f]
 names={}; msgs={}; rid_n=set(); recs=0; skills=collections.defaultdict(set); toolcalls=collections.defaultdict(collections.Counter); seen_tu=set()
 for f in glob.glob(root+'/**/*.jsonl',recursive=True):
     sub='/subagents/' in f
@@ -319,7 +334,7 @@ for f in glob.glob(root+'/**/*.jsonl',recursive=True):
             key=r.get('requestId') or mid   # C-04: a request counts once on requestId, falling back to message.id
             e=msgs.get(key)
             if e is None:
-                e=msgs[key]={'mid':m.get('id') or '','rid':r.get('requestId') or '','ver':r.get('version') or '','cwd':r.get('cwd') or '','ts':ts,'model':m.get('model'),'sid':r.get('sessionId'),'stream':f,'side':bool(r.get('isSidechain')) or sub,
+                e=msgs[key]={'mid':m.get('id') or '','rid':r.get('requestId') or '','ver':r.get('version') or '','cwd':r.get('cwd') or '','ts':ts,'model':m.get('model'),'sid':r.get('sessionId'),'stream':f,'side':bool(r.get('isSidechain')) or sub,'br':r.get('gitBranch') if isinstance(r.get('gitBranch'),str) and r.get('gitBranch') else None,'stype':agent_type(f) if sub else None,
                   'in':u.get('input_tokens') or 0,'cr':u.get('cache_read_input_tokens') or 0,'cw':u.get('cache_creation_input_tokens') or 0,
                   'cw5':cc.get('ephemeral_5m_input_tokens'),'cw1':cc.get('ephemeral_1h_input_tokens') or 0,'out':u.get('output_tokens') or 0,
                   'err':bool(r.get('isApiErrorMessage') or r.get('apiErrorStatus')),'tools':set(),'blocks':[],'usage_differs':False,'raw':raw_usage(u,cc)}
@@ -496,7 +511,7 @@ for e in msgs.values():
          'session_key':None if lab.startswith('(') else lab,'harness':'claude','harness_build':e['ver'] or None,'harness_session_id':e['sid'],'model':e['model'],
          'in':e['raw']['in'],'cache_read':e['raw']['cr'],'cache_write_5m':e['raw']['cw5'],'cache_write_1h':e['raw']['cw1'],'out':e['raw']['out'],'reasoning_out':None,'layout':'additive',
          'harness_cost_usd':None,'duration_ms':None,'ttft_ms':None,'workspace':None,'account':None,'parent_tool_use_id':None,
-         'subagent_type':None,'task':None,'task_source':None,'branch':None,'error':e['err'],'source_class':'subagent' if e['side'] else 'main','tools':sorted(t for t in e['tools'] if t),
+         'subagent_type':e['stype'] if e['side'] else None,'task':None,'task_source':None,'branch':e['br'],'error':e['err'],'source_class':'subagent' if e['side'] else 'main','tools':sorted(t for t in e['tools'] if t),
          'repo':repo,'cold_start':e['cold'],'cache_death':e['death']}))
     if p: requsd.append(usd); sessusd[e['sid']]+=usd
     k=(e['ts'][:10],repo,goal,a,team,role)

@@ -24,7 +24,9 @@
 #             value so its share prints beside the unassigned share, and its rows are counted as rows_in_open_intervals on
 #             stderr. The seat's reply, a third end the paper names, is not used: neither the relay log nor the asks file records
 #             it. Intervals of one seat overlap only when two entries share a stamp; the one opened last, later in the log, wins
-#   branch    (D) the row's branch is in --branch-tasks
+#   branch    (D) the row's branch is in --branch-tasks. main and develop are never a task, even when the map names them: a seat
+#             on a default branch is on no task. gitBranch is the branch of the session's working directory, so a seat in a
+#             worktree under a shared checkout may record the checkout's branch and not the worktree's
 #   none      outside every interval, and no other rule fits: task blank. A missing task never reads as zero
 # The relay entry's Session is "<workspace>/<name>" or "unresolved"; the row's session_key is the name. An entry with a task
 # and an unresolved session opens nothing and is counted as unresolved_entries. A Task is taken only in the shape of an ask id
@@ -49,6 +51,7 @@ for v in (a.frm, a.to):
     if v and not STAMP.fullmatch(v):
         sys.exit('--from and --to are UTC stamps written YYYY-MM-DDTHH:MM:SSZ, got %r' % v)
 CLASSES = ('in', 'cache_write_5m', 'cache_write_1h', 'cache_read', 'out')
+DEFAULT_BRANCHES = ('main', 'develop')   # a seat on a default branch is on no task, whatever --branch-tasks says
 ASK_ID = re.compile(r'^I-[0-9]+$')   # the shapes director's relay-log writer checks; anything else is no task, no session
 SESSION_KEY = re.compile(r'^(unresolved|[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)$')
 HEADING = re.compile(r'^## R-([0-9]+) \(([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\) -> ')
@@ -138,7 +141,7 @@ def assign(r, t):
     k = bisect.bisect_right(starts, t) - 1
     if k >= 0 and t < iv[k][1]:
         return iv[k][2], ('interval-open' if iv[k][1] == INF else 'interval'), iv[k][1] == INF
-    if r.get('branch') in branches:
+    if r.get('branch') in branches and r['branch'] not in DEFAULT_BRANCHES:
         return branches[r['branch']], 'branch', False
     return '', 'none', False
 
