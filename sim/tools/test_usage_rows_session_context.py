@@ -78,6 +78,35 @@ class T(unittest.TestCase):
         self.assertEqual((cell(out, 'builder', PEAK)['median'], cell(out, 'builder', LAST)['median']), ('100', '100'))
         self.assertIn('rows_skipped_null=1', r.stderr)
 
+    def test_each_of_the_four_classes_when_null_skips_the_row(self):
+        for cls in ('in', 'cache_read', 'cache_write_5m', 'cache_write_1h'):
+            bad = row('a', '2026-11-01T10:01:00Z', i=1, cr=900, cw5=0, cw1=0)
+            bad[cls] = None
+            out, r = go([row('a', '2026-11-01T10:00:00Z', 100), bad])
+            self.assertEqual(cell(out, 'builder', PEAK)['median'], '100', cls)
+            self.assertIn('rows_skipped_null=1', r.stderr, cls)
+
+    def test_a_null_first_request_leaves_the_next_row_as_the_start(self):
+        bad = row('a', '2026-11-01T10:00:00Z', i=1, cr=900)
+        bad['cache_write_1h'] = None
+        out, r = go([bad, row('a', '2026-11-01T10:01:00Z', 120), row('a', '2026-11-01T10:02:00Z', 200)])
+        self.assertEqual((cell(out, 'builder', START)['median'], cell(out, 'builder', PEAK)['median']), ('120', '200'))
+        self.assertIn('rows_skipped_null=1', r.stderr)
+
+    def test_a_session_whose_only_row_is_null_is_not_a_session(self):
+        bad = row('a', '2026-11-01T10:00:00Z', i=1, cr=900)
+        bad['in'] = None
+        out, r = go([bad, row('b', '2026-11-01T10:00:00Z', 100)])
+        for item in (START, PEAK, LAST):
+            c = cell(out, 'builder', item)
+            self.assertEqual((c['n'], c['median']), ('1', '100'), item)
+        self.assertIn('rows_skipped_null=1', r.stderr)
+
+    def test_n_counts_sessions_not_requests(self):
+        rows = [row('a', '2026-11-01T10:0%d:00Z' % k, 100 + k) for k in range(4)] + [row('b', '2026-11-01T11:00:00Z', 50)]
+        out, _ = go(rows)
+        self.assertEqual([cell(out, 'builder', k)['n'] for k in (START, PEAK, LAST)], ['2', '2', '2'])
+
     def test_roles_are_separate_and_a_session_with_no_seat_has_its_own_label(self):
         rows = [row('a', '2026-11-01T10:00:00Z', 100, role='builder'), row('b', '2026-11-01T10:00:00Z', 900, role='reviewer'),
                 row('c', '2026-11-01T10:00:00Z', 40, role=None)]
