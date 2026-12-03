@@ -66,7 +66,7 @@ class JoinTests(unittest.TestCase):
                 row('2026-12-01T11:00:00.000Z'), row('2026-12-01T12:00:00.000Z')]
         got, _ = self.run_join(rows, entries)
         self.assertEqual(self.reqs(got, 'I-1', 'interval'), 2)
-        self.assertEqual(self.reqs(got, 'I-2', 'interval'), 2)
+        self.assertEqual(self.reqs(got, 'I-2', 'interval-open'), 2)
         self.assertEqual(self.reqs(got, '', 'none'), 1)
 
     def test_a_dispatch_with_no_task_ends_the_interval_and_opens_none(self):
@@ -143,7 +143,7 @@ class JoinTests(unittest.TestCase):
         rows = [row('2026-12-01T10:30:00Z', branch='build/x/a'), row('2026-12-01T09:00:00Z', branch='build/x/a'),
                 row('2026-12-01T09:00:00Z', branch='build/x/other'), row('2026-12-01T09:00:00Z')]
         got, _ = self.run_join(rows, entries, branches={'build/x/a': 'I-7'})
-        self.assertEqual(self.reqs(got, 'I-1', 'interval'), 1)
+        self.assertEqual(self.reqs(got, 'I-1', 'interval-open'), 1)
         self.assertEqual(self.reqs(got, 'I-7', 'branch'), 1)
         self.assertEqual(self.reqs(got, '', 'none'), 2)
 
@@ -168,28 +168,28 @@ class JoinTests(unittest.TestCase):
         got, _ = self.run_join(rows, entries)
         self.assertEqual(self.cell(got, '', 'none')['share_requests'], '0.2500')
         self.assertEqual(self.cell(got, '', 'none')['share_list_usd'], '0.2500')
-        self.assertEqual(self.cell(got, 'I-1', 'interval')['share_requests'], '0.7500')
+        self.assertEqual(self.cell(got, 'I-1', 'interval-open')['share_requests'], '0.7500')
 
     def test_a_row_with_a_null_class_is_unpriced_and_adds_no_dollars(self):
         entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='aae/demo-builder-g1-0')]
         bad = row('2026-12-01T10:30:00Z')
         bad['cache_write_1h'] = None
         got, _ = self.run_join([bad, row('2026-12-01T10:31:00Z')], entries)
-        self.assertEqual((self.cell(got, 'I-1', 'interval')['unpriced'], self.cell(got, 'I-1', 'interval')['list_usd']), ('1', '0.000020'))
+        self.assertEqual((self.cell(got, 'I-1', 'interval-open')['unpriced'], self.cell(got, 'I-1', 'interval-open')['list_usd']), ('1', '0.000020'))
 
     def test_session_and_window_flags_pick_the_arm(self):
         entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='aae/demo-builder-g1-0')]
         rows = [row('2026-12-01T10:10:00Z'), row('2026-12-01T10:20:00Z', seat='demo-reviewer-g2-0'), row('2026-12-01T10:30:00Z'),
                 row('2026-12-01T12:00:00Z')]
         got, _ = self.run_join(rows, entries, '--session', 'demo-builder-g1-0', '--from', '2026-12-01T10:15:00Z', '--to', '2026-12-01T11:00:00Z')
-        self.assertEqual(self.reqs(got, 'I-1', 'interval'), 1)
+        self.assertEqual(self.reqs(got, 'I-1', 'interval-open'), 1)
         self.assertEqual(int(self.cell(got, 'TOTAL', '')['requests']), 1)
 
     def test_a_row_exactly_at_the_dispatch_second_belongs_to_the_new_interval(self):
         entries = [entry(1, '2026-12-01T10:00:00Z', task='I-1', session='aae/demo-builder-g1-0'),
                    entry(2, '2026-12-01T11:00:00Z', task='I-2', session='aae/demo-builder-g1-0')]
         got, _ = self.run_join([row('2026-12-01T11:00:00.000Z')], entries)
-        self.assertEqual(list(k for k in got if k[0] == 'I-2'), [('I-2', 'interval')])
+        self.assertEqual(list(k for k in got if k[0] == 'I-2'), [('I-2', 'interval-open')])
 
 
 if __name__ == '__main__':

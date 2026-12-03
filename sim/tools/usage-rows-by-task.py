@@ -18,9 +18,11 @@
 #   cast      the seat has a task set at cast (A): its whole session is that task, never split
 #   interval  (B) a relay entry with a task and a resolved session opens an interval for that seat; the seat's next relay entry,
 #             or the close row of the ask (when --asks is given and the close is later than the open), ends it. A request in the
-#             interval takes that task. The seat's reply, a third end the paper names, is not in either file, so an interval
-#             with no end runs to the end of the data and its rows are counted as rows_in_open_intervals on stderr. Intervals
-#             of one seat never overlap, since each ends at the seat's next entry; were two open, the last opened would win
+#             interval takes that task
+#   interval-open  an interval of B that has no end in the data: it runs to the end of the asked window (no cap), under this
+#             value so its share prints beside the unassigned share, and its rows are counted as rows_in_open_intervals on
+#             stderr. The seat's reply, a third end the paper names, is not used: neither the relay log nor the asks file records
+#             it. Intervals of one seat overlap only when two entries share a stamp; the one opened last, later in the log, wins
 #   branch    (D) the row's branch is in --branch-tasks
 #   none      outside every interval, and no other rule fits: task blank. A missing task never reads as zero
 # The relay entry's Session is "<workspace>/<name>" or "unresolved"; the row's session_key is the name. An entry with a task
@@ -127,7 +129,7 @@ def assign(r, t):
     starts, iv = INTERVALS.get(seat, ([], []))
     k = bisect.bisect_right(starts, t) - 1
     if k >= 0 and t < iv[k][1]:
-        return iv[k][2], 'interval', iv[k][1] == INF
+        return iv[k][2], ('interval-open' if iv[k][1] == INF else 'interval'), iv[k][1] == INF
     if r.get('branch') in branches:
         return branches[r['branch']], 'branch', False
     return '', 'none', False
