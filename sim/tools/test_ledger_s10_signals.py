@@ -13,7 +13,7 @@ COLS = ['cluster', 'role', 'session_ordinal', 'tool_results', 'bytes_total', 'by
         'bytes_other', 'check_runs', 'repeat_runs']
 BUILDER = 'acme-builder-g1-0'
 STAT_ITEMS = ('C1 passing-check share of builder tool-result bytes',
-              'C2 runs of 3 or more identical failing commands per session')
+              'C2 runs of 3 or more consecutive identical failing commands per session')
 THRESHOLDS = ('study reading: above about 5 percent; a reading, not a gate',
               'study reading: above 1 per 10 sessions; a reading, not a gate')
 NUMBER = re.compile(r'^[0-9]+(\.[0-9]+)?$')
@@ -240,12 +240,12 @@ class T(unittest.TestCase):
         res = run(SCRIPT, [s1, s2], env_extra=ON)
         self.assertTrue('signals-stats.csv' in res, 'no signals-stats.csv written')
         by = {r['item']: r for r in res['signals-stats.csv']}
-        for item in ('C1 passing-check share of builder tool-result bytes', 'C2 runs of 3 or more identical failing commands per session'):
+        for item in ('C1 passing-check share of builder tool-result bytes', 'C2 runs of 3 or more consecutive identical failing commands per session'):
             self.assertIn(item, by, 'no stats row for ' + item)
         c1 = by['C1 passing-check share of builder tool-result bytes']
         self.assertEqual((c1['unit'], c1['n'], c1['median'], c1['p25'], c1['p75']), ('percent', '2', '25', '12.5', '37.5'))
         self.assertIn('5 percent', c1['study_threshold'])
-        c2 = by['C2 runs of 3 or more identical failing commands per session']
+        c2 = by['C2 runs of 3 or more consecutive identical failing commands per session']
         self.assertEqual((c2['unit'], c2['n'], c2['median'], c2['p25'], c2['p75']), ('runs', '2', '0.5', '0.25', '0.75'))
         self.assertIn('1 per 10 sessions', c2['study_threshold'])
 
