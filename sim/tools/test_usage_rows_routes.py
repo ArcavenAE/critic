@@ -139,7 +139,8 @@ class RouteTests(unittest.TestCase):
                          json.dumps({'ask_id': 'I-3', 'routed_to': 'builder@g1-0'}),
                          json.dumps({'ask_id': 'I-4', 'routed_to': 'builder@g1-0', 'routed_at': 'yesterday'}),
                          json.dumps(route('2026-12-01T09:30:00Z', ask='I-5')), ''])
-        got, r = self.run_join([row('2026-12-01T10:00:00Z')], None, raw_ledger=raw)
+        got, r = self.run_join([row('2026-12-01T10:00:00Z')], None, raw_ledger=raw,
+                               closes=[{'event': 'close', 'ask_id': 'I-5', 'closed_at': '2026-12-31T00:00:00Z'}])
         self.assertEqual(got, {('I-5', 'route-ask'): 1})
         c = self.route_line(r)
         self.assertEqual((c.get('route_rows'), c.get('route_rows_skipped'), c.get('route_event_rows'), c.get('route_lines_unreadable'), c.get('route_lines_not_objects')),
