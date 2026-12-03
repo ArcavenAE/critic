@@ -110,6 +110,17 @@
 # cache. Writers take an exclusive flock on <file>.lock, re-read the file inside the lock, merge their rows, and replace it
 # atomically, so concurrent runs keep each other's rows. Delete the file to resolve everything again. The file holds directory
 # paths, lives outside OUT_DIR, is mode 600 in a 700 directory, and is never part of the output. Path-rule answers are not stored.
+# Builder signals (aae-orc-p561b), off unless LEDGER_SIGNALS=1; no other output changes when it is on. signals.csv: one row per
+# builder session, by role and session ordinal (the order of the session's first tool activity), never an id: tool results,
+# result bytes (UTF-8 bytes of the text blocks) in total and split into passing check runs, failing check runs and other, check
+# runs, and repeat runs. A check run is a Bash call with a segment that starts with a word of CHECKS (the verb list); it passes
+# unless its tool_result carries the error flag. A repeat run is 3 or more consecutive tool calls of one session that are the
+# same failing Bash command. signals-stats.csv gives n, median, p25 and p75 per session for C1 (passing-check bytes as a
+# percent of the session's tool-result bytes) and C2 (repeat runs), with the study's reading beside each, which is no gate.
+# Read and not stored: each result's size and error flag, and each Bash command (its segments' first words for the verb list,
+# and a hash of the whole command held in memory to find repeats). No command text, hash, path or session id is written.
+# The verb list (CHECKS) is matched after stripping env, timeout, nice, time and a cargo +toolchain word, and only those. The repeat
+# identity is the command after the same stripping, with environment assignment values dropped (HOME=/x and HOME=/y are one command).
 # by-token-class.csv splits this host's list price by token class (input, cache write, cache read, output): requests is the
 # count of priced requests that carry tokens of that class, list_usd the tokens times the price the script already applies
 # (cache write is the 5 minute and the 1 hour tokens together). A request whose model has no price is in neither column.
@@ -297,6 +308,59 @@ def agent_type(f):
         except Exception: pass
         _stypes[f]=t
     return _stypes[f]
+# Builder signals (aae-orc-p561b), opt-in with LEDGER_SIGNALS=1 and off by default. Reads, and does not store: each tool_result's
+# size and error flag, and the command of each Bash call (its segments' first words to tell a check run, and a hash of the whole
+# command kept in memory to find repeats). signals.csv holds counts per role and session ordinal, and no command text, no hash,
+# no path and no session id. CHECKS is the verb list: a Bash segment that starts with one of these words is a test, build or lint run.
+SIGNALS=os.environ.get('LEDGER_SIGNALS')=='1'
+CHECKS=[('ax','test'),('ax','build'),('ax','lint'),('cargo','test'),('cargo','build'),('cargo','clippy'),('cargo','fmt'),('cargo','check'),
+        ('go','test'),('go','build'),('go','vet'),('gofmt','-l'),('golangci-lint',),('pytest',),('python3','-m','unittest'),('python3','-m','pytest'),
+        ('python3','test_file'),('just','test'),('just','ci'),('just','validate'),('just','lint'),('just','check'),('make','test'),('make','check'),('make','lint')]
+SIGTU={}; SIGRES=collections.defaultdict(list); SIGFIRST={}; SIGSEQ=[0]
+def sig_note(sid,ts):
+    if sid and (sid not in SIGFIRST or ts<SIGFIRST[sid]): SIGFIRST[sid]=ts
+SIGENV=re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+SIGDUR=re.compile(r'^[0-9.]+[smhd]?$')
+def sig_segs(cmd):
+    # The words of each segment of a Bash command after leading environment assignments and these wrappers only: env (its options, -u NAME,
+    # and assignments), timeout (its options, -k and -s with their argument, and the duration), nice (-n N or -N), time (its options), and a
+    # cargo +toolchain word. Any other leading word (sudo, nohup, xargs, bash -c) is left, so a command behind it is not a check.
+    # Assignment values are dropped here, so HOME=/x and HOME=/y spellings of one command are one command.
+    out=[]
+    for sgm in SEGSPLIT.split(cmd):
+        w=sgm.replace('(',' ').replace(')',' ').split()
+        while True:
+            while w and (SIGENV.match(w[0]) or w[0] in ('do','then','else','{','!')): w=w[1:]
+            if not w: break
+            h=w[0].rsplit('/',1)[-1]; i=1
+            if h=='env':
+                while i<len(w) and (w[i].startswith('-') or SIGENV.match(w[i])): i+=2 if w[i] in ('-u','-C','-S') else 1
+            elif h=='timeout':
+                while i<len(w) and w[i].startswith('-'): i+=2 if w[i] in ('-k','-s') else 1
+                if i<len(w) and SIGDUR.match(w[i]): i+=1
+            elif h=='nice':
+                if i<len(w) and w[i]=='-n': i+=2
+                elif i<len(w) and re.match(r'^-[0-9]+$',w[i]): i+=1
+            elif h=='time':
+                while i<len(w) and w[i].startswith('-'): i+=1
+            else: break
+            w=w[i:]
+        if not w: continue
+        w[0]=w[0].rsplit('/',1)[-1]
+        if w[0]=='cargo' and len(w)>1 and w[1].startswith('+'): w=[w[0]]+w[2:]
+        if w[0] in ('python','python3'):
+            rest=w[1:]
+            while rest and rest[0].startswith('-') and rest[0]!='-m': rest=rest[1:]
+            if rest[:1]==['-m'] and len(rest)>1: w=['python3','-m',rest[1]]
+            elif rest and re.match(r'^test_[^/]*\.py$',rest[0].rsplit('/',1)[-1]): w=['python3','test_file']
+        out.append(tuple(w))
+    return out
+def is_check(sgs):
+    return any(sg[:len(v)]==v for sg in sgs for v in CHECKS)
+def result_size(c):
+    # UTF-8 bytes of the text in a tool_result's content; a non-text block (an image) counts 0
+    if isinstance(c,str): return len(c.encode('utf-8','replace'))
+    return sum(len((x.get('text') or '').encode('utf-8','replace')) for x in (c or []) if isinstance(x,dict) and x.get('type')=='text' and isinstance(x.get('text'),str))
 names={}; msgs={}; rid_n=set(); recs=0; skills=collections.defaultdict(set); toolcalls=collections.defaultdict(collections.Counter); seen_tu=set()
 for f in glob.glob(root+'/**/*.jsonl',recursive=True):
     sub='/subagents/' in f
@@ -311,6 +375,11 @@ for f in glob.glob(root+'/**/*.jsonl',recursive=True):
                 c=(r.get('message') or {}).get('content')
                 text=c if isinstance(c,str) else ' '.join(str(x.get('text') or '') for x in (c or []) if isinstance(x,dict) and x.get('type')=='text')
                 if (r.get('timestamp') or '').startswith(WINDOW) and r.get('sessionId') and SLASHDIR.search(text): skills[r['sessionId']].add('director')
+                if SIGNALS and (r.get('timestamp') or '').startswith(WINDOW) and r.get('sessionId') and not (sub or r.get('isSidechain')):
+                    for b in (c if isinstance(c,list) else []):
+                        if isinstance(b,dict) and b.get('type')=='tool_result':
+                            SIGRES[r['sessionId']].append((b.get('tool_use_id'),result_size(b.get('content')),bool(b.get('is_error'))))
+                            sig_note(r['sessionId'],r['timestamp'])
                 continue
             if t!='assistant': continue
             ts=r.get('timestamp') or ''
@@ -328,6 +397,11 @@ for f in glob.glob(root+'/**/*.jsonl',recursive=True):
                     key=(mid,b['id']) if b.get('id') else ('noid',mid,r.get('uuid'),i)
                     if key in seen_tu: continue
                     seen_tu.add(key)
+                    if SIGNALS and b.get('id') and not (sub or r.get('isSidechain')):
+                        cmd=(b.get('input') or {}).get('command') if isinstance(b.get('input'),dict) else None
+                        cmd=cmd if b.get('name')=='Bash' and isinstance(cmd,str) else None
+                        SIGSEQ[0]+=1; sgs=sig_segs(cmd) if cmd is not None else []; SIGTU[b['id']]=(r.get('sessionId'),SIGSEQ[0],is_check(sgs),H(' && '.join(' '.join(x) for x in sgs)) if cmd is not None else None)
+                        sig_note(r.get('sessionId'),ts)
                     if DSIG: newblocks.append(sig_block(b))
                     toolcalls[r.get('sessionId')]['n']+=1
                     if str(b.get('name') or '').startswith(DIRPREFIX): toolcalls[r.get('sessionId')]['director']+=1
@@ -646,6 +720,40 @@ if SPLITOF:
     wr('director-split-bridge.csv',['cluster','parent','line','row','requests','usd_micro'],srows)
 wr('daily-by-model.csv',['cluster','day','model','requests','list_usd','unpriced'],
    [[CLUSTER,d,m,c['requests'],round(c['usd_micro']/1e6,2),c['unpriced']] for (d,m),c in sorted(daily.items())])
+if SIGNALS:
+    # One row per builder session, ordinal by the session's first tool activity, never its id. A request's tool_result is joined to its
+    # tool_use by id; a result with no matching call counts in the total and as other. A run is 3 or more consecutive tool calls of one
+    # session that are the same failing Bash command (any other tool call, a pass or a different command ends it).
+    calls=collections.defaultdict(list)
+    for tid,(sid,sq,chk,h) in SIGTU.items(): calls[sid].append((sq,tid,chk,h))
+    sigsess=[sid for sid in set(SIGFIRST) if seat(sid)[2]=='builder']
+    srows=[]; c1=[]; c2=[]
+    for n,sid in enumerate(sorted(sigsess,key=lambda x:(SIGFIRST[x],x)),1):
+        tot=pas=fal=chk=0; failed={}
+        for tid,size,err in SIGRES.get(sid,[]):
+            tot+=size; tu=SIGTU.get(tid)
+            if tid in SIGTU and tu[0]==sid and tu[2]:
+                chk+=1
+                if err: fal+=size
+                else: pas+=size
+            if err: failed[tid]=True
+        reps=0; run=0; prev=None
+        for sq,tid,_,h in sorted(calls.get(sid,[])):
+            key=h if h is not None and failed.get(tid) else None
+            if key is not None and key==prev: run+=1
+            else:
+                if run>=3: reps+=1
+                run=1 if key is not None else 0
+            prev=key
+        if run>=3: reps+=1
+        srows.append([CLUSTER,'builder',n,len(SIGRES.get(sid,[])),tot,pas,fal,tot-pas-fal,chk,reps])
+        if tot>0: c1.append(100*pas/tot)
+        c2.append(reps)
+    wr('signals.csv',['cluster','role','session_ordinal','tool_results','bytes_total','bytes_check_pass','bytes_check_fail','bytes_other','check_runs','repeat_runs'],srows)
+    # The thresholds are the study's readings and no gate (SOUL section 8).
+    wr('signals-stats.csv',['cluster','item','unit','n','median','p25','p75','study_threshold'],
+       [stat_row('C1 passing-check share of builder tool-result bytes','percent',c1)+['study reading: above about 5 percent; a reading, not a gate'],
+        stat_row('C2 runs of 3 or more identical failing commands per session','runs',c2)+['study reading: above 1 per 10 sessions; a reading, not a gate']])
 def signin():
     cfg=os.path.dirname(root.rstrip('/'))
     for f in (cfg+'/.claude.json',HOME+'/.claude.json' if cfg==HOME+'/.claude' else None):

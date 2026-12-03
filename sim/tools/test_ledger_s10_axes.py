@@ -66,7 +66,7 @@ def rec_use(sid, n, uses, cwd='/srv/demo-orch/x', ts='2026-10-05T10:00:00Z'):
                       'cache_creation_input_tokens': 0}}}
 
 
-def run(script, sessions, launch_lines=(), gz_lines=(), prices=None, mkout=True, cache=None, maprows=(), counts=None, asks=None, asks_path=None, month=None):
+def run(script, sessions, launch_lines=(), gz_lines=(), prices=None, mkout=True, cache=None, maprows=(), counts=None, asks=None, asks_path=None, month=None, env_extra=None):
     """sessions: list of (sid, agent_name or None, [records]). Returns {file: rows} from the output dir."""
     with tempfile.TemporaryDirectory() as d:
         proj = os.path.join(d, 'cfg', 'projects', 'p'); os.makedirs(proj)
@@ -93,6 +93,8 @@ def run(script, sessions, launch_lines=(), gz_lines=(), prices=None, mkout=True,
         # the repo cache sidecar never lands in a real home: each run gets its own file unless the test shares one
         env = dict(os.environ, LEDGER_REPO_CACHE=cache or os.path.join(d, 'repo-cache.csv'))
         env.pop('LEDGER_UNIT_COUNTS', None)
+        env.pop('LEDGER_SIGNALS', None)
+        env.update(env_extra or {})
         if counts is not None:
             with open(os.path.join(d, 'counts.csv'), 'w', newline='') as fh:
                 csv.writer(fh).writerows([('unit', 'count')] + list(counts))
