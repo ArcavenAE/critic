@@ -62,25 +62,25 @@ class RouteTests(unittest.TestCase):
     def test_a_route_row_with_task_and_session_is_exact(self):
         got, _ = self.run_join([row('2026-12-03T03:00:00Z')],
                                [route('2026-12-03T02:40:00Z', task='aae-orc-r3l7r', session='aae/' + SEAT, to='builder@g1-0')])
-        self.assertEqual(got.get(('aae-orc-r3l7r', 'route')), 1)
+        self.assertEqual(got.get(('aae-orc-r3l7r', 'route')), 1, 'want 1 request(s) at (aae-orc-r3l7r, route), table: %r' % (got,))
         self.assertNotIn(('I-1', 'route-ask'), got)
 
     def test_an_older_row_is_matched_by_seat_and_gives_its_ask_at_ask_grain(self):
         got, _ = self.run_join([row('2026-12-01T10:00:00Z')], [route('2026-12-01T09:00:00Z', ask='I-7')])
-        self.assertEqual(got.get(('I-7', 'route-ask')), 1)
+        self.assertEqual(got.get(('I-7', 'route-ask')), 1, 'want 1 request(s) at (I-7, route-ask), table: %r' % (got,))
 
     def test_every_routed_to_spelling_maps_to_the_seat(self):
         for to in ('builder@g1-0', 'builder/arcaven-kinu-builder-g1-0', 'agent://arcaven-kinu/arcaven-kinu-builder-g1-0',
                    'builder@arcaven-kinu-builder-g1-0', 'arcaven-kinu/builder@g1-0', 'arcaven-kinu-builder-g1-0'):
             got, _ = self.run_join([row('2026-12-01T10:00:00Z')], [route('2026-12-01T09:00:00Z', ask='I-7', to=to)])
-            self.assertEqual(got.get(('I-7', 'route-ask')), 1, to)
+            self.assertEqual(got.get(('I-7', 'route-ask')), 1, 'routed_to %r: want 1 request at (I-7, route-ask), table: %r' % (to, got))
 
     def test_a_request_takes_the_latest_route_row_before_it(self):
         ledger = [route('2026-12-01T09:00:00Z', ask='I-1'), route('2026-12-01T11:00:00Z', ask='I-2')]
         got, _ = self.run_join([row('2026-12-01T08:00:00Z'), row('2026-12-01T10:00:00Z'), row('2026-12-01T12:00:00Z')], ledger)
-        self.assertEqual(got.get(('I-1', 'route-ask')), 1)
-        self.assertEqual(got.get(('I-2', 'route-ask')), 1)
-        self.assertEqual(got.get(('', 'none')), 1)
+        self.assertEqual(got.get(('I-1', 'route-ask')), 1, 'want 1 request(s) at (I-1, route-ask), table: %r' % (got,))
+        self.assertEqual(got.get(('I-2', 'route-ask')), 1, 'want 1 request(s) at (I-2, route-ask), table: %r' % (got,))
+        self.assertEqual(got.get(('', 'none')), 1, 'want 1 request(s) at (, none), table: %r' % (got,))
 
     def test_a_row_at_the_route_second_belongs_to_the_new_route_and_a_tie_goes_to_the_later_line(self):
         ledger = [route('2026-12-01T09:00:00Z', ask='I-1'), route('2026-12-01T10:00:00Z', ask='I-2'), route('2026-12-01T10:00:00Z', ask='I-3')]
@@ -90,14 +90,14 @@ class RouteTests(unittest.TestCase):
     def test_the_latest_row_decides_exact_or_ask_grain(self):
         ledger = [route('2026-12-03T02:40:00Z', task='aae-orc-r3l7r', session='aae/' + SEAT), route('2026-12-03T04:00:00Z', ask='I-9')]
         got, _ = self.run_join([row('2026-12-03T03:00:00Z'), row('2026-12-03T05:00:00Z')], ledger)
-        self.assertEqual(got.get(('aae-orc-r3l7r', 'route')), 1)
-        self.assertEqual(got.get(('I-9', 'route-ask')), 1)
+        self.assertEqual(got.get(('aae-orc-r3l7r', 'route')), 1, 'want 1 request(s) at (aae-orc-r3l7r, route), table: %r' % (got,))
+        self.assertEqual(got.get(('I-9', 'route-ask')), 1, 'want 1 request(s) at (I-9, route-ask), table: %r' % (got,))
 
     def test_the_session_field_names_the_seat_over_routed_to(self):
         got, _ = self.run_join([row('2026-12-03T03:00:00Z'), row('2026-12-03T03:00:00Z', seat='arcaven-kinu-builder-g2-0')],
                                [route('2026-12-03T02:40:00Z', task='aae-orc-x1', session='aae/arcaven-kinu-builder-g2-0', to='builder@g1-0')])
-        self.assertEqual(got.get(('aae-orc-x1', 'route')), 1)
-        self.assertEqual(got.get(('', 'none')), 1)
+        self.assertEqual(got.get(('aae-orc-x1', 'route')), 1, 'want 1 request(s) at (aae-orc-x1, route), table: %r' % (got,))
+        self.assertEqual(got.get(('', 'none')), 1, 'want 1 request(s) at (, none), table: %r' % (got,))
 
     def test_a_route_to_another_seat_assigns_nothing(self):
         got, _ = self.run_join([row('2026-12-01T10:00:00Z')], [route('2026-12-01T09:00:00Z', to='builder@g2-0')])
@@ -109,11 +109,11 @@ class RouteTests(unittest.TestCase):
         ledger = [route('2026-12-01T09:00:00Z', ask='I-5', to='marvel-builder@g1-0'), route('2026-12-01T09:00:00Z', ask='I-6', to='supervisor@review-supervisor-g1-0'),
                   route('2026-12-01T09:00:00Z', ask='I-8', to='architect@g1-0'), route('2026-12-01T09:00:00Z', ask='I-4', to='global://director')]
         got, _ = self.run_join(rows, ledger)
-        self.assertEqual(got.get(('I-5', 'route-ask')), 1)
-        self.assertEqual(got.get(('I-8', 'route-ask')), 1)
+        self.assertEqual(got.get(('I-5', 'route-ask')), 1, 'want 1 request(s) at (I-5, route-ask), table: %r' % (got,))
+        self.assertEqual(got.get(('I-8', 'route-ask')), 1, 'want 1 request(s) at (I-8, route-ask), table: %r' % (got,))
         self.assertNotIn(('I-6', 'route-ask'), got)
         self.assertNotIn(('I-4', 'route-ask'), got)
-        self.assertEqual(got.get(('', 'none')), 2)
+        self.assertEqual(got.get(('', 'none')), 2, 'want 2 request(s) at (, none), table: %r' % (got,))
 
     def test_event_rows_garbage_lists_and_rows_with_no_time_are_skipped_and_counted(self):
         raw = '\n'.join([json.dumps({'event': 'ack', 'ask_id': 'I-1', 'at': '2026-12-01T09:00:00Z'}), 'not json {', json.dumps([1, 2]),
@@ -131,8 +131,8 @@ class RouteTests(unittest.TestCase):
                   route('2026-12-01T09:30:00Z', ask='ask with "quote" SECRET-ASK-TEXT\nline', to='builder@g1-0'),
                   route('2026-12-01T09:40:00Z', ask=7, to='builder@g1-0')]
         got, r = self.run_join([row('2026-12-01T09:10:00Z'), row('2026-12-01T09:35:00Z'), row('2026-12-01T09:50:00Z')], ledger)
-        self.assertEqual(got.get(('I-5', 'route-ask')), 1)
-        self.assertEqual(got.get(('', 'none')), 2)
+        self.assertEqual(got.get(('I-5', 'route-ask')), 1, 'want 1 request(s) at (I-5, route-ask), table: %r' % (got,))
+        self.assertEqual(got.get(('', 'none')), 2, 'want 2 request(s) at (, none), table: %r' % (got,))
         self.assertNotIn('SECRET', r.stdout + r.stderr)
 
     def test_no_other_field_of_the_ledger_reaches_the_output(self):
