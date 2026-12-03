@@ -94,6 +94,25 @@ class T(unittest.TestCase):
         self.assertEqual(rows[0]['bytes_check_pass'], str(10 * len(checks)))
         self.assertEqual(rows[0]['bytes_other'], str(10 * len(others)))
 
+    def test_extended_verbs_and_wrappers_count_as_checks(self):
+        checks = ['env -i HOME=/x go test ./...', 'timeout 300 go test ./...', 'nice -n 5 cargo test', 'time cargo build',
+                  'cargo +1.99.1 test', 'cargo fmt --check', 'cargo fmt', 'cargo check', 'gofmt -l .', 'pytest -q',
+                  'python3 -m unittest discover', 'python3 -m pytest tests/', 'python3 -I sim/tools/test_x.py',
+                  'python3 test_x.py', 'just test', 'just ci', 'just validate', 'just lint', 'just check', 'make test',
+                  'make check', 'make lint', '(cd sub && go test ./...)', 'FOO=1 timeout 60 env -i go vet ./...',
+                  'env -i HOME=/x PATH=/bin cargo clippy']
+        others = ['python3 -', 'python3 -I', "python3 -c 'print(1)'", 'python3 sim/tools/usage-rows.py', 'bash tools/tests/x.sh',
+                  'just deploy', 'make install', 'gofmt -w .', 'timeout 5 sleep 1', 'env', 'time ls', 'echo pytest',
+                  'cat test_x.py', 'python3 notatest.py', 'cargo +1.99.1 run', 'env -i HOME=/x ls']
+        rows = one([session('s1', [('Bash', c, 10, False) for c in checks + others])])
+        self.assertEqual((rows[0]['check_runs'], rows[0]['bytes_check_pass'], rows[0]['bytes_other']),
+                         (str(len(checks)), str(10 * len(checks)), str(10 * len(others))))
+
+    def test_a_wrapped_failing_command_repeats_as_one_command(self):
+        steps = [('Bash', 'env -i HOME=/x go test ./...', 10, True)] * 3
+        rows = one([session('s1', steps)])
+        self.assertEqual((rows[0]['check_runs'], rows[0]['bytes_check_fail'], rows[0]['repeat_runs']), ('3', '30', '1'))
+
     def test_non_bash_tool_results_are_other(self):
         rows = one([session('s1', [('Read', '', 300, False), ('Bash', 'ax test', 100, False)])])
         self.assertEqual((rows[0]['bytes_total'], rows[0]['bytes_other'], rows[0]['check_runs']), ('400', '300', '1'))
