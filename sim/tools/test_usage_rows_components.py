@@ -134,11 +134,16 @@ class SplitTests(unittest.TestCase):
         self.assertIn('UTC stamps', r.stderr)
 
     def test_no_row_text_reaches_the_output(self):
-        rows = [row(1, tools=['Bash'], source_class='subagent', subtype='Explore')]
+        # a table with rows in it, and markers in the fields the tool must not print: a tool name, a subagent type's
+        # neighbour, a session key and a request key
+        rows = [row(1, tools=['SECRET-TOOL-NAME'], source_class='subagent', subtype='Explore'), row(2, tools=['SECRET-TOOL-NAME'])]
         rows[0]['prompt'] = 'SECRET-PROMPT-TEXT'
+        rows[0]['session_key'] = 'SECRET-SESSION'
+        rows[1]['request_key'] = 'SECRET-REQUEST'
         table, err = self.split(rows)
+        self.assertEqual(self.count(table, 'subagent', 'Explore'), 1, 'the table must have rows for the leak check to mean anything')
+        self.assertEqual(self.count(table, 'steady work'), 1)
         self.assertNotIn('SECRET', json.dumps(table) + err)
-
 
 def trec(sid, n, ts, side=False, err=False, model=MODEL, tools=(), cw=0, cr=100):
     content = [{'type': 'tool_use', 'id': 'tu-%s-%s' % (n, t), 'name': t} for t in tools] + [{'type': 'text', 'text': 'SECRET-PROMPT-TEXT'}]
@@ -205,7 +210,9 @@ class AcceptanceTests(unittest.TestCase):
         table = list(csv.DictReader(io.StringIO(s.stdout)))
         total = [x for x in table if x['component'] == 'TOTAL'][0] if any(x['component'] == 'TOTAL' for x in table) else self.fail('the table has no TOTAL row')
         self.assertEqual(sum(int(x['requests']) for x in table if x['component'] != 'TOTAL'), int(total['requests']))
-        self.assertEqual(int(total['requests']), len(recs) - 1, 'seven requests are in the October window, the eighth is in November')
+        # seven requests are in the October window; the ledger drops the synthetic one before it writes rows (ledger-s10-axes.py
+        # skips model <synthetic> in its main loop), so six rows reach the split, and the eighth request is in November
+        self.assertEqual(int(total['requests']), 6)
 
 
 if __name__ == '__main__':

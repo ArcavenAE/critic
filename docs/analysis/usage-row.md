@@ -41,3 +41,17 @@ The ledger's own aggregates fill a missing class with 0, as they always did, so 
 | `none` | outside every interval and no other rule fits: the task is blank, never 0 | |
 
 The seat's reply, a third end of an interval in the paper, is not used: neither the relay log nor the asks file records it. An interval with no end runs to the end of the asked window under `interval-open`, and its rows are counted on stderr as `rows_in_open_intervals`. When two entries of one seat share a stamp, the one opened last, later in the log, takes the request. An entry with a task whose session is unresolved opens nothing and is counted as `unresolved_entries`. From the relay log only the heading and the Task and Session fields are read; the quoted text is skipped and never printed. A Task is taken only as an ask id (`I-<n>`) and a Session only as a session key, so nothing but an id reaches the table. A heading pasted into an outcome note, which the log writes unquoted, can still open an entry; the log's format shares that limit. Every close of an ask is kept, and an interval ends at the first close after it opens. The table's rows sum to its `TOTAL` row, which is the arm, and the unassigned row's shares are the unassigned share. A diagnostic, never a gate.
+
+`sim/tools/usage-rows-components.py` splits the rows by component and by subagent (paper R6, step 1.3). It reads the rows and the price table, adds no counting rule, and puts each row in exactly one component, the first that holds, in the ledger's own order for the first three:
+
+| Component | Rule |
+|---|---|
+| `synthetic` | the model is `<synthetic>`. The ledger skips such requests before it writes rows, so this holds nothing from this writer; it keeps the split equal to the ledger's own order for rows from any other |
+| `api error` | the row's `error` flag |
+| `subagent` | `source_class` is `subagent`, and by the two rules above not an error and not synthetic. This is the old ledger's "subagent work" row. It is broken out by `subagent_type`, and a row whose `subagent_type` is null prints under a blank type, a gap and never a zero; the count goes to stderr as `subagent_type_missing`. The transcript reader leaves `subagent_type` null today, so every subagent row prints under the blank type until a reader fills it |
+| `hub wait` | the row names tools and every one is `wait_for_message` or `inbox_summary` under either director tool prefix |
+| `startup` | `cold_start` |
+| `rebuild` | `cache_death` |
+| `steady work` | the rest |
+
+It prints one line per component (per type for subagent) with requests, tokens, list dollars, the unpriced count and shares, then a `TOTAL` line the others sum to. It reports components and subagent types, never a seat. The token-class split (read, write, output) is a second, independent cut and is not made here. Pass condition of step 1.3: over one window, the subagent rows sum to the ledger's "subagent work" row; `test_usage_rows_components.py` checks it over a fixture. A diagnostic, never a gate.
