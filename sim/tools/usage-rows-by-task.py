@@ -27,7 +27,7 @@
 # and an unresolved session opens nothing and is counted as unresolved_entries.
 # Prints task,task_source,requests,tokens,list_usd,unpriced,share_requests,share_list_usd: one row per (task, rule), then the
 # unassigned row (its shares are the unassigned share), then TOTAL, which is the arm. The rows sum to TOTAL in requests, tokens
-# and unpriced, and in list_usd to a micro-dollar. list_usd is the hour reader's price (usage-rows-hours.py), summed unrounded
+# and unpriced, and in list_usd to within a micro-dollar per printed row, since each row is rounded once. list_usd is the hour reader's price (usage-rows-hours.py), summed unrounded
 # and printed to six decimals; a row with a model that has no price, or with a null token class, counts as unpriced and adds no
 # dollars. A diagnostic, never a gate (ADR-007). Rows and the relay log stay on the host: this prints counts, tokens, dollars
 # and task ids only.
