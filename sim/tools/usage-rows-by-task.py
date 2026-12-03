@@ -3,7 +3,8 @@
 # ledger-s10-axes.py writes (sim/tools/ledger-s10-axes.py, LEDGER_ROWS_OUT), joined to director's relay log by time. It adds no
 # counting rule: each row is one request, counted once.
 # Usage: python3 -I usage-rows-by-task.py ROWS_JSONL PRICES_JSON RELAY_LOG [--asks ASKS_JSONL] [--cast CAST_JSON]
-#                                         [--branch-tasks BRANCH_JSON] [--session SEAT]... [--from TS] [--to TS]
+#                                         [--branch-tasks BRANCH_JSON] [--routes ROUTES_JSONL [--route-prefix P]]
+#                                         [--session SEAT]... [--from TS] [--to TS]
 #   ROWS_JSONL    rows from the ledger, one JSON object per line
 #   PRICES_JSON   the dated price table (micro-dollars per token) the ledger run used
 #   RELAY_LOG     director's relay log (entries headed "## R-<n> (<UTC stamp>) -> <to>"). Only the heading and the field lines
@@ -13,6 +14,13 @@
 #                 interval ends at the first close after it opens
 #   --cast        {"<seat label>": "<task>"}, tasks set at cast (rule A)
 #   --branch-tasks {"<branch>": "<task>"}, a working branch joined to its task (rule D)
+#   --routes      the supervisor's route ledger, one JSON object per line (a path the caller names; nothing here knows where it
+#                 lives). Rows read: routed_to, routed_at, ask_id and, from 2026-12-03T02:38Z, task and session. Every other key
+#                 is ignored, and so is any row without a routed_to string (an event row), a line that is not a JSON object, and a
+#                 row with no usable stamp or no worker seat in routed_to; those are counted on stderr
+#   --route-prefix the team prefix that turns a short routed_to such as builder@g1-0 into a session key. There is no default: with
+#                 none given, a short form is skipped and counted (route_rows_short_form_no_prefix), while a full session key in
+#                 routed_to, or a session field, still names its seat
 #   --session     a seat label as the row carries it in session_key; the arm. Repeat it for a set. No flag: every row
 #   --from, --to  the window, UTC stamps YYYY-MM-DDTHH:MM:SSZ; --from is included and --to is not
 # Rules, per row, in this order; task_source records the one that assigned it:
@@ -24,6 +32,16 @@
 #             value so its share prints beside the unassigned share, and its rows are counted as rows_in_open_intervals on
 #             stderr. The seat's reply, a third end the paper names, is not used: neither the relay log nor the asks file records
 #             it. Intervals of one seat overlap only when two entries share a stamp; the one opened last, later in the log, wins
+#   route     (E) the seat's latest route row at or before the request carries task and session: exact, task = its task
+#   route-ask (E) the seat's latest route row has no usable task and session: ask grain, task = its ask_id. The seat is the
+#             row's session when it has one, else the worker seat named in routed_to (builder, marvel-builder or architect in
+#             a short form, or a full session key of a builder or architect). A route ends at the seat's next route row, or at
+#             the first close of its ask after it (--asks close rows), whichever comes first. A route row whose label is unusable
+#             still ends the earlier route for that seat; the request then falls through to rule D and is never given the
+#             older task
+#   route-open a route, exact or ask grain, that nothing ends: no later route row of the seat and no close of its ask. It runs to
+#             the end of the asked window under this value, so its share prints beside the unassigned share, and its rows are
+#             counted as rows_in_open_routes on stderr (the interval-open precedent)
 #   branch    (D) the row's branch is in --branch-tasks. main and develop are never a task, even when the map names them: a seat
 #             on a default branch is on no task. gitBranch is the branch of the session's working directory, so a seat in a
 #             worktree under a shared checkout may record the checkout's branch and not the worktree's
@@ -44,6 +62,7 @@ import argparse, bisect, collections, datetime, json, re, sys
 ap = argparse.ArgumentParser()
 ap.add_argument('rows'); ap.add_argument('prices'); ap.add_argument('relay_log')
 ap.add_argument('--asks'); ap.add_argument('--cast'); ap.add_argument('--branch-tasks')
+ap.add_argument('--routes'); ap.add_argument('--route-prefix')
 ap.add_argument('--session', action='append', default=[]); ap.add_argument('--from', dest='frm'); ap.add_argument('--to')
 a = ap.parse_args()
 STAMP = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z')
@@ -121,6 +140,83 @@ for seat, es in by_seat.items():
     n_intervals += len(iv)
     INTERVALS[seat] = ([x[0] for x in iv], iv)
 
+TASK_LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._#/:-]{0,63}')    # a bd id or a PR ref; anything else is no task
+ASK_LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._#/: -]{0,63}')    # a route row's ask_id: the ledger's own labels, spaces included
+FULL_SEAT = re.compile(r'(?<![A-Za-z0-9-])((?:[a-z0-9]+-)*?(?:builder|architect)-g[0-9]+-[0-9]+)(?![A-Za-z0-9-])')
+SHORT_SEAT = re.compile(r'(?<![A-Za-z0-9-])(marvel-builder|builder|architect)[@/](g[0-9]+-[0-9]+)(?![A-Za-z0-9-])')
+
+
+NO_PREFIX = 'no-prefix'   # a short form that cannot become a session key, because no --route-prefix was given
+
+
+def route_seat(to):
+    """The worker session key a routed_to names, NO_PREFIX for a short form with no prefix to build its key, or None."""
+    if not isinstance(to, str):
+        return None
+    m = FULL_SEAT.search(to)
+    if m:
+        return m.group(1)
+    m = SHORT_SEAT.search(to)
+    if not m:
+        return None
+    return a.route_prefix + m.group(1) + '-' + m.group(2) if a.route_prefix else NO_PREFIX
+
+
+def read_routes(path):
+    """({seat: [(start, end, label)]}, counters). A route runs from its stamp to the seat's next route row or the first close of its ask
+    after it, whichever comes first, and to INF when neither exists. label is (task, source) or None for an unusable label."""
+    per = collections.defaultdict(list)
+    cnt = collections.Counter()
+    with open(path, encoding='utf-8', errors='replace') as fh:
+        for n, line in enumerate(fh):
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                cnt['unreadable'] += 1
+                continue
+            if not isinstance(r, dict):
+                cnt['not_objects'] += 1
+                continue
+            if 'routed_to' not in r:
+                cnt['events'] += 1
+                continue
+            sess = r.get('session')
+            seat = sess.split('/')[-1] if isinstance(sess, str) and SESSION_KEY.fullmatch(sess) and sess != 'unresolved' else None
+            seat = seat or route_seat(r.get('routed_to'))
+            at = r.get('routed_at')
+            if seat == NO_PREFIX:
+                cnt['no_prefix'] += 1
+                seat = None
+            if not seat or not isinstance(at, str) or not STAMP.fullmatch(at):
+                cnt['skipped'] += 1
+                continue
+            task, ask = r.get('task'), r.get('ask_id')
+            ask = ask if isinstance(ask, str) and ASK_LABEL.fullmatch(ask) else None
+            if isinstance(task, str) and TASK_LABEL.fullmatch(task) and isinstance(sess, str) and SESSION_KEY.fullmatch(sess):
+                label = (task, 'route')
+            elif ask:
+                label = (ask, 'route-ask')
+            else:
+                label = None
+            per[seat].append((when(at), n, label, ask))
+            cnt['kept'] += 1
+    out = {}
+    for seat, es in per.items():
+        es.sort(key=lambda e: (e[0], e[1]))
+        rows = []
+        for i, (start, _, label, ask) in enumerate(es):
+            end = es[i + 1][0] if i + 1 < len(es) else INF
+            c = next((x for x in closes.get(ask, ()) if x > start), None) if ask else None
+            if c is not None and c < end:
+                end = c
+            rows.append((start, end, label))
+        out[seat] = ([x[0] for x in rows], rows)
+    return out, cnt
+
+
+ROUTES, ROUTE_COUNT = read_routes(a.routes) if a.routes else ({}, collections.Counter())
 cast = json.load(open(a.cast)) if a.cast else {}
 branches = json.load(open(a.branch_tasks)) if a.branch_tasks else {}
 P = json.load(open(a.prices))
@@ -141,6 +237,10 @@ def assign(r, t):
     k = bisect.bisect_right(starts, t) - 1
     if k >= 0 and t < iv[k][1]:
         return iv[k][2], ('interval-open' if iv[k][1] == INF else 'interval'), iv[k][1] == INF
+    starts, rt = ROUTES.get(seat, ([], []))
+    k = bisect.bisect_right(starts, t) - 1
+    if k >= 0 and t < rt[k][1] and rt[k][2]:   # an ended route, or one with an unusable label, falls through to rule D
+        return rt[k][2][0], ('route-open' if rt[k][1] == INF else rt[k][2][1]), False
     if r.get('branch') in branches and r['branch'] not in DEFAULT_BRANCHES:
         return branches[r['branch']], 'branch', False
     return '', 'none', False
@@ -148,7 +248,7 @@ def assign(r, t):
 
 # per (task, source): [requests, tokens, micro-dollars, unpriced]
 acc = collections.defaultdict(lambda: [0, 0, 0.0, 0])
-open_rows = 0
+open_rows = open_route_rows = 0
 with open(a.rows, encoding='utf-8') as fh:
     for line in fh:
         if not line.strip():
@@ -160,7 +260,8 @@ with open(a.rows, encoding='utf-8') as fh:
         if (frm and t < frm) or (to and t >= to):
             continue
         task, src, is_open = assign(r, t)
-        open_rows += is_open
+        open_rows += src == 'interval-open'
+        open_route_rows += src == 'route-open'
         c = acc[(task, src)]
         c[0] += 1
         c[1] += sum(r[k] for k in CLASSES if r.get(k) is not None)
@@ -184,3 +285,8 @@ for key in sorted(k for k in acc if k != ('', 'none')) + [('', 'none')]:
     print('%s,%s,%d,%d,%.6f,%d,%s,%s' % (key[0], key[1], c[0], c[1], c[2] / 1e6, c[3], share(c[0], tot[0]), share(c[2], tot[2])))
 print('TOTAL,,%d,%d,%.6f,%d,%s,%s' % (tot[0], tot[1], tot[2] / 1e6, tot[3], share(tot[0], tot[0]), share(tot[2], tot[2])))
 sys.stderr.write('unresolved_entries=%d intervals=%d rows_in_open_intervals=%d\n' % (unresolved, n_intervals, open_rows))
+if a.routes:
+    c = ROUTE_COUNT
+    sys.stderr.write('route_rows=%d route_rows_skipped=%d route_rows_short_form_no_prefix=%d route_event_rows=%d route_lines_unreadable=%d '
+                     'route_lines_not_objects=%d rows_in_open_routes=%d\n' % (c['kept'], c['skipped'], c['no_prefix'], c['events'], c['unreadable'],
+                                                                           c['not_objects'], open_route_rows))
