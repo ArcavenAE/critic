@@ -9,7 +9,8 @@
 #   RELAY_LOG     director's relay log (entries headed "## R-<n> (<UTC stamp>) -> <to>"). Only the heading and the field lines
 #                 before "**Text, verbatim:**" are read: Task, Session. The quoted text, and any "## R-" or "**Task:**" inside
 #                 it, is skipped, and no text from the log is ever printed
-#   --asks        director's asks file; only rows {"event": "close", "ask_id", "closed_at"} are read
+#   --asks        director's asks file; only rows {"event": "close", "ask_id", "closed_at"} are read. Every close is kept, and an
+#                 interval ends at the first close after it opens
 #   --cast        {"<seat label>": "<task>"}, tasks set at cast (rule A)
 #   --branch-tasks {"<branch>": "<task>"}, a working branch joined to its task (rule D)
 #   --session     a seat label as the row carries it in session_key; the arm. Repeat it for a set. No flag: every row
@@ -26,7 +27,10 @@
 #   branch    (D) the row's branch is in --branch-tasks
 #   none      outside every interval, and no other rule fits: task blank. A missing task never reads as zero
 # The relay entry's Session is "<workspace>/<name>" or "unresolved"; the row's session_key is the name. An entry with a task
-# and an unresolved session opens nothing and is counted as unresolved_entries.
+# and an unresolved session opens nothing and is counted as unresolved_entries. A Task is taken only in the shape of an ask id
+# (I-<n>) and a Session only as a session key, the shapes the relay-log writer checks; any other value counts as absent, so
+# nothing but an id reaches the table. A heading pasted into an outcome note, which the log writes unquoted, can still open an
+# entry; the log's format shares that limit, and its Task value is still only taken as an id.
 # Prints task,task_source,requests,tokens,list_usd,unpriced,share_requests,share_list_usd: one row per (task, rule), then the
 # unassigned row (its shares are the unassigned share), then TOTAL, which is the arm. The rows sum to TOTAL in requests, tokens
 # and unpriced, and in list_usd to within a micro-dollar per printed row, since each row is rounded once. list_usd is the hour reader's price (usage-rows-hours.py), summed unrounded
@@ -45,6 +49,8 @@ for v in (a.frm, a.to):
     if v and not STAMP.fullmatch(v):
         sys.exit('--from and --to are UTC stamps written YYYY-MM-DDTHH:MM:SSZ, got %r' % v)
 CLASSES = ('in', 'cache_write_5m', 'cache_write_1h', 'cache_read', 'out')
+ASK_ID = re.compile(r'^I-[0-9]+$')   # the shapes director's relay-log writer checks; anything else is no task, no session
+SESSION_KEY = re.compile(r'^(unresolved|[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)$')
 HEADING = re.compile(r'^## R-([0-9]+) \(([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\) -> ')
 INF = datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
 
@@ -66,13 +72,15 @@ def read_entries(path):
                 if line.startswith('**Text, verbatim:**'):
                     cur['fields'] = False
                 elif line.startswith('**Task:** '):
-                    cur['task'] = line[len('**Task:** '):].strip() or None
+                    v = line[len('**Task:** '):].strip()
+                    cur['task'] = v if ASK_ID.match(v) else None
                 elif line.startswith('**Session:** '):
-                    cur['session'] = line[len('**Session:** '):].strip() or None
+                    v = line[len('**Session:** '):].strip()
+                    cur['session'] = v if SESSION_KEY.match(v) else None
     return out
 
 
-closes = {}
+closes = collections.defaultdict(list)   # ask id -> every close time, sorted
 if a.asks:
     with open(a.asks, encoding='utf-8', errors='replace') as fh:
         for line in fh:
@@ -83,9 +91,9 @@ if a.asks:
             except ValueError:
                 continue
             if r.get('event') == 'close' and r.get('ask_id') and r.get('closed_at'):
-                t = when(r['closed_at'])
-                if r['ask_id'] not in closes or t > closes[r['ask_id']]:
-                    closes[r['ask_id']] = t
+                closes[r['ask_id']].append(when(r['closed_at']))
+for v in closes.values():
+    v.sort()
 
 by_seat = collections.defaultdict(list)
 unresolved = 0
@@ -103,8 +111,8 @@ for seat, es in by_seat.items():
         if not e['task']:
             continue
         end = es[i + 1]['ts'] if i + 1 < len(es) else INF
-        c = closes.get(e['task'])
-        if c is not None and e['ts'] < c < end:
+        c = next((x for x in closes.get(e['task'], ()) if x > e['ts']), None)   # the first close after this dispatch
+        if c is not None and c < end:
             end = c
         iv.append((e['ts'], end, e['task']))
     n_intervals += len(iv)
