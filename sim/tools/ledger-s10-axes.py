@@ -110,6 +110,15 @@
 # cache. Writers take an exclusive flock on <file>.lock, re-read the file inside the lock, merge their rows, and replace it
 # atomically, so concurrent runs keep each other's rows. Delete the file to resolve everything again. The file holds directory
 # paths, lives outside OUT_DIR, is mode 600 in a 700 directory, and is never part of the output. Path-rule answers are not stored.
+# Builder signals (aae-orc-p561b), off unless LEDGER_SIGNALS=1; no other output changes when it is on. signals.csv: one row per
+# builder session, by role and session ordinal (the order of the session's first tool activity), never an id: tool results,
+# result bytes (UTF-8 bytes of the text blocks) in total and split into passing check runs, failing check runs and other, check
+# runs, and repeat runs. A check run is a Bash call with a segment that starts with a word of CHECKS (the verb list); it passes
+# unless its tool_result carries the error flag. A repeat run is 3 or more consecutive tool calls of one session that are the
+# same failing Bash command. signals-stats.csv gives n, median, p25 and p75 per session for C1 (passing-check bytes as a
+# percent of the session's tool-result bytes) and C2 (repeat runs), with the study's reading beside each, which is no gate.
+# Read and not stored: each result's size and error flag, and each Bash command (its segments' first words for the verb list,
+# and a hash of the whole command held in memory to find repeats). No command text, hash, path or session id is written.
 # by-token-class.csv splits this host's list price by token class (input, cache write, cache read, output): requests is the
 # count of priced requests that carry tokens of that class, list_usd the tokens times the price the script already applies
 # (cache write is the 5 minute and the 1 hour tokens together). A request whose model has no price is in neither column.
