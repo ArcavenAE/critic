@@ -647,9 +647,15 @@ if SPLITOF:
 wr('daily-by-model.csv',['cluster','day','model','requests','list_usd','unpriced'],
    [[CLUSTER,d,m,c['requests'],round(c['usd_micro']/1e6,2),c['unpriced']] for (d,m),c in sorted(daily.items())])
 if os.environ.get('LEDGER_SIGNALS')=='1':
-    # STUB (p561b red gate): headers only, nothing computed.
-    wr('signals.csv',['cluster','role','session_ordinal','tool_results','bytes_total','bytes_check_pass','bytes_check_fail','bytes_other','check_runs','repeat_runs'],[])
-    wr('signals-stats.csv',['cluster','item','unit','n','median','p25','p75','study_threshold'],[])
+    # STUB (p561b red gate): one all-zero row per builder session, and one empty stats row per item. Nothing is computed.
+    _first={}
+    for e in msgs.values(): _first[e['sid']]=min(_first.get(e['sid'],e['ts']),e['ts'])
+    _b=sorted((_first.get(sid,'9'),sid) for sid in names if seat(sid)[2]=='builder')
+    wr('signals.csv',['cluster','role','session_ordinal','tool_results','bytes_total','bytes_check_pass','bytes_check_fail','bytes_other','check_runs','repeat_runs'],
+       [[CLUSTER,'builder',n,0,0,0,0,0,0,0] for n,_ in enumerate(_b,1)])
+    wr('signals-stats.csv',['cluster','item','unit','n','median','p25','p75','study_threshold'],
+       [[CLUSTER,'C1 passing-check share of builder tool-result bytes','percent',0,'','','',''],
+        [CLUSTER,'C2 runs of 3 or more identical failing commands per session','runs',0,'','','','']])
 def signin():
     cfg=os.path.dirname(root.rstrip('/'))
     for f in (cfg+'/.claude.json',HOME+'/.claude.json' if cfg==HOME+'/.claude' else None):
