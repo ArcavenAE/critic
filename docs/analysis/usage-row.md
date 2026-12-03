@@ -29,3 +29,15 @@ Fields the paper names that this reader cannot fill from a transcript (`duration
 `sim/tools/usage-rows-hours.py` rebuilds an hour table from the rows, with an identity filter given as a file of session ids and a price table.
 
 The ledger's own aggregates fill a missing class with 0, as they always did, so they do not move. A row with a null class is a gap: `usage-rows-hours.py` counts that request as unpriced and adds no dollars for it, and never prices the missing class as zero.
+
+`sim/tools/usage-rows-by-task.py` gives each row a task and prints a by-task table. It reads the rows, the price table and director's relay log, and never writes either. Per row, in order, and recorded in the table's `task_source`:
+
+| `task_source` | Rule | Source |
+|---|---|---|
+| `cast` | A: the seat has a task set at cast, so its session is not split | `--cast`, a seat label to task map |
+| `interval` | B: a relay entry that carries a task and a resolved session opens an interval for that seat. The seat's next entry, or the close row of the ask, ends it | the relay log, and `--asks` for close rows |
+| `interval-open` | an interval of B with no end in the data. It runs to the end of the asked window, with no cap, and its share prints beside the unassigned share | |
+| `branch` | D: the row's working branch is joined to a task | `--branch-tasks`; the rows' `branch` column is null today, so this fires only once a reader fills it |
+| `none` | outside every interval and no other rule fits: the task is blank, never 0 | |
+
+The seat's reply, a third end of an interval in the paper, is not used: neither the relay log nor the asks file records it. An interval with no end runs to the end of the asked window under `interval-open`, and its rows are counted on stderr as `rows_in_open_intervals`. When two entries of one seat share a stamp, the one opened last, later in the log, takes the request. An entry with a task whose session is unresolved opens nothing and is counted as `unresolved_entries`. From the relay log only the heading and the Task and Session fields are read; the quoted text is skipped and never printed. A Task is taken only as an ask id (`I-<n>`) and a Session only as a session key, so nothing but an id reaches the table. A heading pasted into an outcome note, which the log writes unquoted, can still open an entry; the log's format shares that limit. Every close of an ask is kept, and an interval ends at the first close after it opens. The table's rows sum to its `TOTAL` row, which is the arm, and the unassigned row's shares are the unassigned share. A diagnostic, never a gate.
