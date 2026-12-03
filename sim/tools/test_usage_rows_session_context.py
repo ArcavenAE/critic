@@ -107,6 +107,39 @@ class T(unittest.TestCase):
         out, _ = go(rows)
         self.assertEqual([cell(out, 'builder', k)['n'] for k in (START, PEAK, LAST)], ['2', '2', '2'])
 
+    def _nulled(self, ts, sid='a'):
+        bad = row(sid, ts, i=1, cr=900)
+        bad['cache_write_5m'] = None
+        return bad
+
+    def test_stderr_counts_sessions_whose_start_moved(self):
+        rows = [self._nulled('2026-11-01T10:00:00Z'), row('a', '2026-11-01T10:01:00Z', 120), row('a', '2026-11-01T10:02:00Z', 200)]
+        _, r = go(rows)
+        self.assertIn('sessions_start_moved=1', r.stderr)
+        self.assertIn('sessions_last_moved=0', r.stderr)
+
+    def test_stderr_counts_sessions_whose_last_request_moved(self):
+        rows = [row('a', '2026-11-01T10:00:00Z', 100), row('a', '2026-11-01T10:01:00Z', 120), self._nulled('2026-11-01T10:02:00Z')]
+        _, r = go(rows)
+        self.assertIn('sessions_start_moved=0', r.stderr)
+        self.assertIn('sessions_last_moved=1', r.stderr)
+
+    def test_a_null_in_the_middle_moves_neither(self):
+        rows = [row('a', '2026-11-01T10:00:00Z', 100), self._nulled('2026-11-01T10:01:00Z'), row('a', '2026-11-01T10:02:00Z', 120)]
+        _, r = go(rows)
+        self.assertIn('rows_skipped_null=1', r.stderr)
+        self.assertIn('sessions_start_moved=0', r.stderr)
+        self.assertIn('sessions_last_moved=0', r.stderr)
+
+    def test_moved_counts_are_per_session_and_a_session_with_no_usable_row_is_not_one(self):
+        rows = [self._nulled('2026-11-01T10:00:00Z', 'a'), self._nulled('2026-11-01T10:01:00Z', 'a'), row('a', '2026-11-01T10:02:00Z', 100),
+                self._nulled('2026-11-01T11:00:00Z', 'b'), self._nulled('2026-11-01T11:01:00Z', 'b'),
+                row('c', '2026-11-01T12:00:00Z', 100), self._nulled('2026-11-01T12:01:00Z', 'c')]
+        _, r = go(rows)
+        self.assertIn('rows_skipped_null=5', r.stderr)
+        self.assertIn('sessions_start_moved=1', r.stderr)
+        self.assertIn('sessions_last_moved=1', r.stderr)
+
     def test_roles_are_separate_and_a_session_with_no_seat_has_its_own_label(self):
         rows = [row('a', '2026-11-01T10:00:00Z', 100, role='builder'), row('b', '2026-11-01T10:00:00Z', 900, role='reviewer'),
                 row('c', '2026-11-01T10:00:00Z', 40, role=None)]
