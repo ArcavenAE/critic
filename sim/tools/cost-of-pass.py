@@ -10,7 +10,8 @@
 # How the figure is computed:
 #   item      a task (the first key of a PR that has spend) with a merged PR in the month. Its value is the spend on its PRs
 #             that ended in the month, over its merged PRs, plus the repository's spend on unmerged attempts (tasks with no
-#             merge) spread equally over every matched merged PR. So failed attempts are charged to the successes. The equal
+#             merge in that repository in that month, so one that merges later or elsewhere counts as unmerged here)
+#             spread equally over every matched merged PR. So failed attempts are charged to the successes. The equal
 #             spread is an assumption: the paper and the glossary do not say how unmerged spend enters a median. The script
 #             says so on stderr with every run.
 #   median, p25, p75, n   over items, by linear interpolation. pooled_usd_per_merge is all matched spend of the month over
@@ -54,12 +55,12 @@ for item in a.spend:
     hosts.append(host)
     with open(path, encoding='utf-8') as fh:
         text = fh.read()
-    if text in seen:
-        sys.exit('cost-of-pass.py: %s is the same table as one already given; its spend would count twice' % path)
-    seen.add(text)
     table = list(csv.DictReader(text.splitlines()))
     if not table or table[-1].get('task') != 'TOTAL':
         sys.exit('cost-of-pass.py: %s does not end in a TOTAL line, so it is not a whole by-task table' % path)
+    if text in seen and float(table[-1]['list_usd']):   # hosts with no spend all print the same table
+        sys.exit('cost-of-pass.py: %s is the same table as one already given; its spend would count twice' % path)
+    seen.add(text)
     # each line is rounded to six decimals once, so the sum can differ by up to that much per line
     if abs(sum(float(r['list_usd']) for r in table[:-1]) - float(table[-1]['list_usd'])) > 1e-6 * len(table):
         sys.exit('cost-of-pass.py: the lines of %s do not add up to its TOTAL line' % path)
@@ -151,7 +152,8 @@ unmatched = sum(v for k, v in spend.items() if k not in links)
 out.writerow(line('ALL', whole, ['%.2f' % x for x in (outside, unmatched, unassigned)]))
 if not prs:
     sys.stderr.write('gap: the outcomes file holds no pull request that merged or closed\n')
-sys.stderr.write('assumption: unmerged spend of tasks with no merge is spread equally over the matched merged PRs\n')
+sys.stderr.write('assumption: unmerged spend of tasks with no merge in that repository in that month is spread equally over the '
+                 'matched merged PRs\n')
 for e in events:
     if e['kind'] == 'gap':
         sys.stderr.write('gap: %s was not read into the outcomes file\n' % e['source'])
