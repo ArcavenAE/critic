@@ -171,5 +171,96 @@ class CostOfPassTests(Base):
         self.assertNotEqual(r.returncode, 0)
 
 
+class EveryDollarTests(Base):
+    def full(self, prs, spend, period='2026-11', tables=None, **kw):
+        path = self.events(prs)
+        args = [path, period]
+        for i, t in enumerate(tables or [self.table(spend, **kw)]):
+            args += ['--spend', 'host%d=%s' % (i, t)]
+        r = run(COP, *args)
+        self.assertEqual(r.returncode, 0, 'cost-of-pass.py failed: ' + r.stderr)
+        return {g['repo']: g for g in csv.DictReader(r.stdout.splitlines())}, r.stderr
+
+    def test_the_lines_add_up_to_the_total_spend_of_the_tables(self):
+        got, _ = self.full([pr(1, text='Closes: t-1'), pr(2, at='2026-12-01T00:00:00Z', text='Closes: t-2'),
+                            pr(3, text='Closes: t-3'), pr(4, at='2026-10-02T00:00:00Z', text='Refs: t-3'),
+                            pr(5, repo='Demo/two', state='CLOSED', text='Refs: t-4')],
+                           {'t-1': 10.0, 't-2': 30.0, 't-3': 8.0, 't-4': 5.0, 'I-9': 2.0}, unassigned=45.0)
+        self.cells(got, 'ALL', month_usd='19.00', outside_month_usd='34.00', unmatched_usd='2.00', unassigned_usd='45.00')
+        self.assertAlmostEqual(sum(float(got['ALL'][c]) for c in ('month_usd', 'outside_month_usd', 'unmatched_usd', 'unassigned_usd')), 100.0,
+                               places=2, msg='a dollar of the tables is on no line')
+        self.assertAlmostEqual(sum(float(g['month_usd']) for k, g in got.items() if k != 'ALL'), float(got['ALL']['month_usd']), places=2,
+                               msg='the repository lines do not add up to the ALL line')
+
+    def test_unmerged_cost_that_matched_nothing_is_na_and_never_zero(self):
+        got, _ = self.full([pr(1, text='Closes: t-1'), pr(2, state='CLOSED'), pr(3, repo='Demo/two')], {'t-1': 10.0})
+        self.cells(got, 'demo/one', unmerged='1', unmerged_matched='0', unmerged_usd='n/a')
+        self.cells(got, 'demo/two', unmerged='0', unmerged_matched='0', unmerged_usd='n/a', month_usd='n/a')
+
+    def test_no_pull_requests_prints_no_zero_cost_and_says_so(self):
+        got, err = self.full([], {'t-1': 10.0})
+        self.cells(got, 'ALL', unmerged_usd='n/a', month_usd='n/a', unmatched_usd='10.00')
+        self.assertIn('no pull request', err, 'an outcomes file with no PRs is not reported')
+
+    def test_the_output_says_the_spread_of_unmerged_spend_is_an_assumption(self):
+        _, err = self.full([pr(1, text='Closes: t-1')], {'t-1': 10.0})
+        self.assertIn('assumption', err, 'the output does not mark the equal spread as an assumption')
+
+    def test_one_table_under_two_host_names_is_refused(self):
+        path, t = self.events([pr(1, text='Closes: t-1')]), self.table({'t-1': 10.0})
+        r = run(COP, path, '2026-11', '--spend', 'hosta=' + t, '--spend', 'hostb=' + t)
+        self.assertIn('same table', r.stderr, 'one table under two host names was counted twice')
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_a_table_whose_rows_do_not_add_up_to_its_total_is_refused(self):
+        path, t = self.events([pr(1, text='Closes: t-1')]), self.table({'t-1': 10.0})
+        with open(t) as fh:
+            lines = fh.read().splitlines()
+        write(t, '\n'.join(lines[:2] + [lines[1]] + lines[2:]) + '\n')
+        r = run(COP, path, '2026-11', '--spend', 'hosta=' + t)
+        self.assertIn('add up', r.stderr, 'a repeated row was counted twice')
+        self.assertNotEqual(r.returncode, 0)
+
+
+# Behaviors the first tests did not hold.
+class JoinRuleTests(Base):
+    full = EveryDollarTests.full
+
+    def test_an_unmerged_attempt_of_a_merged_task_is_charged_to_that_task_only(self):
+        got, _ = self.full([pr(1, text='Closes: t-1'), pr(2, state='CLOSED', text='Refs: t-1'), pr(3, text='Closes: t-2')],
+                           {'t-1': 8.0, 't-2': 10.0})
+        self.cells(got, 'demo/one', p25='8.50', median='9.00', p75='9.50')
+
+    def test_a_pull_request_with_several_tasks_is_filed_under_the_first_with_spend(self):
+        got, _ = self.full([pr(1, text='Closes: t-0, t-1, t-2'), pr(2, text='Closes: t-2')], {'t-1': 4.0, 't-2': 6.0})
+        self.cells(got, 'demo/one', n='2', median='5.00')
+
+    def test_a_fix_merged_before_its_target_is_not_a_failure(self):
+        got, _ = self.full([pr(1, at='2026-11-20T00:00:00Z'), pr(2, at='2026-11-02T00:00:00Z', text='Fixes-PR: Demo/one#1')], {})
+        self.cells(got, 'demo/one', change_fail='0/2')
+
+    def test_the_all_line_takes_every_item_and_pools_every_matched_dollar(self):
+        got, _ = self.full([pr(1, text='Closes: t-1'), pr(2, repo='Demo/two', text='Closes: t-2'),
+                            pr(3, repo='Demo/two', text='Closes: t-3'), pr(4, repo='Demo/three', state='CLOSED', text='Refs: t-4')],
+                           {'t-1': 3.0, 't-2': 4.0, 't-3': 11.0, 't-4': 6.0})
+        self.cells(got, 'ALL', n='3', median='4.00', pooled_usd_per_merge='8.00')
+
+    def test_each_gap_in_the_outcomes_file_is_printed(self):
+        _, err = self.full([pr(1)], {})
+        for source in ('asks', 'bd_issues'):
+            self.assertIn('gap: %s was not read' % source, err, 'the %s gap is not printed' % source)
+
+    def test_a_pull_request_listed_twice_counts_once(self):
+        got, _ = self.full([pr(1, text='Closes: t-1'), pr(1, text='Closes: t-1')], {'t-1': 10.0})
+        self.cells(got, 'demo/one', merged='1', median='10.00')
+
+    def test_a_badly_written_period_or_spend_value_is_refused_by_name(self):
+        path, t = self.events([pr(1)]), self.table({})
+        for args, word in (((path, '2026-13', '--spend', 'hosta=' + t), 'period'), ((path, '2026-11', '--spend', t), 'HOST=')):
+            r = run(COP, *args)
+            self.assertIn(word, r.stderr, 'a bad value was not refused by name')
+            self.assertNotEqual(r.returncode, 0)
+
+
 if __name__ == '__main__':
     unittest.main()
