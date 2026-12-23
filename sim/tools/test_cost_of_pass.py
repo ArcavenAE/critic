@@ -89,7 +89,7 @@ class OutcomesTests(Base):
             [pr(1, reviews=[{'state': 'APPROVED', 'submittedAt': '2026-11-09T00:00:00Z'}]), pr(2, text='Fixes-PR: Demo/one#1')],
             bd=[{'id': 'aae-orc-aaaa', 'issue_type': 'bug', 'closed_at': '2026-11-11T00:00:00Z'}, {'id': 'aae-orc-open', 'issue_type': 'task'}],
             asks=[{'ask_id': 'I-1', 'received_at': '2026-11-01T00:00:00Z'},
-                  {'event': 'close', 'ask_id': 'I-1', 'closed_at': '2026-11-02T00:00:00Z', 'outcome': 'done'}])
+                  {'event': 'close', 'ask_id': 'I-1', 'closed_at': '2026-11-02T00:00:00Z', 'as': 'done'}])
         kinds = {r['kind']: r for r in rows}
         self.assertEqual(kinds.get('review', {}).get('verdict'), 'APPROVED', 'no review row with its verdict')
         self.assertEqual(kinds.get('fix', {}).get('target'), 'demo/one#1', 'no fix row naming its target')
