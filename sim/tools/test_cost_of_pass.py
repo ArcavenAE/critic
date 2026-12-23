@@ -206,6 +206,15 @@ class EveryDollarTests(Base):
         _, err = self.full([pr(1, text='Closes: t-1')], {'t-1': 10.0})
         self.assertIn('assumption', err, 'the output does not mark the equal spread as an assumption')
 
+    def test_two_hosts_with_no_spend_are_both_accepted(self):
+        # usage-rows-by-task.py prints the same table for every host that spent nothing in the window
+        got, _ = self.full([pr(1)], {}, tables=[self.table({}), self.table({})])
+        self.cells(got, 'ALL', hosts='host0+host1', unassigned_usd='0.00')
+
+    def test_the_assumption_line_says_no_merge_means_in_that_repository_and_month(self):
+        _, err = self.full([pr(1, text='Closes: t-1')], {'t-1': 10.0})
+        self.assertIn('no merge in that repository in that month', err, 'the output does not say what "no merge" covers')
+
     def test_one_table_under_two_host_names_is_refused(self):
         path, t = self.events([pr(1, text='Closes: t-1')]), self.table({'t-1': 10.0})
         r = run(COP, path, '2026-11', '--spend', 'hosta=' + t, '--spend', 'hostb=' + t)
@@ -232,8 +241,11 @@ class JoinRuleTests(Base):
         self.cells(got, 'demo/one', p25='8.50', median='9.00', p75='9.50')
 
     def test_a_pull_request_with_several_tasks_is_filed_under_the_first_with_spend(self):
-        got, _ = self.full([pr(1, text='Closes: t-0, t-1, t-2'), pr(2, text='Closes: t-2')], {'t-1': 4.0, 't-2': 6.0})
-        self.cells(got, 'demo/one', n='2', median='5.00')
+        # t-1 is shared by PRs 1 and 3 (2 each), t-2 by PRs 1 and 2 (3 each). Under t-1, PR 1 gives t-1 7 over 2 merges and
+        # t-2 3 over 1. Under t-0 (listed first, no spend) there would be three tasks, 5, 2 and 3.
+        got, _ = self.full([pr(1, text='Closes: t-0, t-1, t-2'), pr(2, text='Closes: t-2'), pr(3, text='Closes: t-1')],
+                           {'t-1': 4.0, 't-2': 6.0})
+        self.cells(got, 'demo/one', n='2', median='3.25')
 
     def test_a_fix_merged_before_its_target_is_not_a_failure(self):
         got, _ = self.full([pr(1, at='2026-11-20T00:00:00Z'), pr(2, at='2026-11-02T00:00:00Z', text='Fixes-PR: Demo/one#1')], {})
