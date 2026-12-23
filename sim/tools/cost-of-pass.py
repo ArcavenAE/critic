@@ -86,7 +86,7 @@ def figures(group):
     merged = [p for p in group if p['kind'] == 'pr_merged']
     matched = [p for p in merged if p['task']]
     unmerged = [p for p in group if p['kind'] == 'pr_closed_unmerged']
-    tasks = collections.defaultdict(lambda: [0, 0.0])   # task -> [merged PRs, spend]
+    tasks = collections.defaultdict(lambda: [0, 0.0])   # per task: merged PRs, spend
     for p in matched:
         tasks[p['task']][0] += 1
         tasks[p['task']][1] += p['usd']
