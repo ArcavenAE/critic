@@ -40,8 +40,11 @@ ALPHA = {'2031-02-03': ((1, 2, 3, 4, 5), [1.25, 0.50]), '2031-02-04': ((10, 20, 
 BETA = {'2031-02-04': ((100, 200, 300, 400, 500), [4.10])}
 
 
+LABEL = 'table-x, list, read 2031-01-01'
+
+
 def run(hosts, missing=(), month='2031-02'):
-    args = [sys.executable, '-I', SCRIPT, '--month', month]
+    args = [sys.executable, '-I', SCRIPT, '--month', month, '--price-table', LABEL]
     for name, d in hosts:
         args += ['--host', '%s=%s' % (name, d)]
     for name in missing:
@@ -89,6 +92,37 @@ class Report(unittest.TestCase):
         self.assertEqual(self.row(rows, 'gamma', '2031-02-04')['read'], 'gap')
         self.assertEqual([r['host'] for r in rows if r['day'] == 'total'], ['alpha', 'beta', 'gamma', 'all'])
         self.assertEqual(self.row(rows, 'all', 'total')['missing_hosts'], 'gamma')
+
+
+    def test_a_day_with_rows_worth_nothing_prints_zero_dollars_and_not_a_gap(self):
+        days = dict(ALPHA, **{'2031-02-05': ((0, 0, 0, 7, 0), [0.00])})
+        r = self.row(self.table(hosts=(('alpha', days),)), 'alpha', '2031-02-05')
+        self.assertEqual((r['read'], r['uncached_input'], r[PRICED]), ('7', '0', '0.00'))
+
+    def test_every_row_carries_the_price_table_and_how_the_dollars_were_summed(self):
+        for r in self.table():
+            self.assertEqual((r.get('price_table'), r.get('summed_from')), (LABEL, 'daily-by-model rows'))
+
+
+class Rounding(unittest.TestCase):
+    # ALPHA has 3 priced model rows and 4 class rows, each rounded to the cent, so rounding explains a gap between
+    # the two ways of at most 7 half cents (0.035). The model rows sum to 3.75.
+    def run_with(self, class_total):
+        with tempfile.TemporaryDirectory() as root:
+            return run([('alpha', host_dir(root, 'alpha', ALPHA, by_class=class_total))])
+
+    def test_a_gap_rounding_can_explain_is_accepted_and_the_row_sum_prints(self):
+        for class_total in (3.78, 3.72):
+            p = self.run_with(class_total)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            rows = list(csv.DictReader(io.StringIO(p.stdout)))
+            self.assertEqual([r[PRICED] for r in rows if r['host'] == 'all'], ['3.75'])
+
+    def test_a_gap_rounding_cannot_explain_is_refused(self):
+        for class_total in (3.79, 3.71):
+            p = self.run_with(class_total)
+            self.assertEqual(p.returncode, 2, 'want a refusal at %s, got rc %d' % (class_total, p.returncode))
+            self.assertIn('by-token-class', p.stderr)
 
 
 class Refusals(unittest.TestCase):
