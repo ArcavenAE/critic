@@ -8,6 +8,8 @@
 #   --missing names a host with no files: it prints as gaps and the all-host total names it.
 # Output: CSV on stdout. A day or host with no rows prints "gap", never 0. The dollars are the daily-by-model rows summed;
 # by-token-class is the second way, and the two may differ only by what rounding each row to the cent can explain.
+# A difference that rounding explains is printed per host on stderr. A host named on neither --host nor --missing cannot be
+# known to the script, so the caller names every host.
 # A refused input prints nothing on stdout and exits 2. Reads only the files named.
 import argparse, calendar, csv, os, sys
 from decimal import Decimal
@@ -36,30 +38,41 @@ def read(host, d, name):
     return rows
 
 
-def load(host, d, month):
+def once(host, name, rows, *keys):
+    seen = set()
+    for r in rows:
+        k = tuple(r[c] for c in keys)
+        if k in seen:
+            refuse('%s: %s has a second row for %s' % (host, name, ' '.join(k)))
+        seen.add(k)
+    return rows
+
+
+def load(host, d, month, calendar_days):
     """{day: {class: tokens, PRICED: Decimal}} for one host, or a refusal."""
     days = {}
-    for r in read(host, d, 'daily-tokens.csv'):
+    for r in once(host, 'daily-tokens.csv', read(host, d, 'daily-tokens.csv'), 'day'):
         day, row = r['day'], {c: int(r[c]) for c in TOKENS}
-        if not day.startswith(month + '-'):
-            refuse('%s: %s is outside %s' % (host, day, month))
-        if day in days:
-            refuse('%s: daily-tokens.csv has %s twice' % (host, day))
+        if day not in calendar_days:
+            refuse('%s: %s is outside the days of %s' % (host, day, month))
         if row['total'] != sum(row[c] for c in CLASSES):
             refuse('%s: %s total is not the sum of the classes' % (host, day))
         days[day] = row
-    models = read(host, d, 'daily-by-model.csv')
+    models = once(host, 'daily-by-model.csv', read(host, d, 'daily-by-model.csv'), 'day', 'model')
     if any(int(r['unpriced']) for r in models):
         refuse('%s: unpriced requests, so the dollars would be short' % host)
     if {r['day'] for r in models} != set(days):
         refuse('%s: tokens and prices cover different days' % host)
     for r in models:
         days[r['day']][PRICED] = days[r['day']].get(PRICED, Decimal(0)) + Decimal(r['list_usd'])
-    classes = read(host, d, 'by-token-class.csv')
+    classes = once(host, 'by-token-class.csv', read(host, d, 'by-token-class.csv'), 'token_class')
     by_day = sum((v[PRICED] for v in days.values()), Decimal(0))
     by_class = sum((Decimal(r['list_usd']) for r in classes), Decimal(0))
     if abs(by_day - by_class) > HALF_CENT * (len(models) + len(classes)):
         refuse('%s: %s by day and %s by-token-class differ by more than rounding' % (host, by_day, by_class))
+    if by_day != by_class:
+        print('avoided-spend: %s: by day %s, by-token-class %s, difference %s' % (host, by_day, by_class, by_day - by_class),
+              file=sys.stderr)
     return days
 
 
@@ -87,19 +100,19 @@ def main():
         last = calendar.monthrange(year, mon)[1]
     except ValueError:
         refuse('month must be YYYY-MM, got %r' % a.month)
+    calendar_days = ['%s-%02d' % (a.month, n) for n in range(1, last + 1)]
     hosts = {}
     for spec in a.host:
         name, sep, d = spec.partition('=')
         if not sep or name in hosts:
             refuse('--host takes NAME=DIR, each name once: %r' % spec)
-        hosts[name] = load(name, d, a.month)
+        hosts[name] = load(name, d, a.month, calendar_days)
     for name in a.missing:
         if name in hosts:
             refuse('%s is both given and missing' % name)
         hosts[name] = {}
     if not hosts:
         refuse('no host named')
-    calendar_days = ['%s-%02d' % (a.month, n) for n in range(1, last + 1)]
     out = []
     for name, days in hosts.items():
         out += [[name, day, *cells(days.get(day)), '', ''] for day in calendar_days]
