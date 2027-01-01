@@ -19,7 +19,8 @@ def write(path, header, rows):
         w.writerows(rows)
 
 
-def host_dir(root, name, days, by_class=None, unpriced=0, model_days=None, cluster=None, total_off=0):
+def host_dir(root, name, days, by_class=None, unpriced=0, model_days=None, cluster=None, total_off=0,
+             repeat=()):
     """days: {day: (five class counts, [list_usd per model])}. Writes the three files the ledger writes."""
     d = os.path.join(root, name)
     os.mkdir(d)
@@ -33,6 +34,13 @@ def host_dir(root, name, days, by_class=None, unpriced=0, model_days=None, clust
     total = sum(v for u in priced.values() for v in u) if by_class is None else by_class
     write(os.path.join(d, 'by-token-class.csv'), ['cluster', 'token_class', 'requests', 'list_usd'],
           [[cl, 'input', 1, '%.2f' % total]] + [[cl, k, 1, '0.00'] for k in ('cache write', 'cache read', 'output')])
+    for name_ in repeat:
+        # write the named file's last row a second time
+        path = os.path.join(d, name_)
+        with open(path) as fh:
+            last = fh.read().splitlines()[-1]
+        with open(path, 'a') as fh:
+            fh.write(last + '\n')
     return d
 
 
@@ -124,6 +132,16 @@ class Rounding(unittest.TestCase):
             self.assertEqual(p.returncode, 2, 'want a refusal at %s, got rc %d' % (class_total, p.returncode))
             self.assertIn('by-token-class', p.stderr)
 
+    def test_a_difference_between_the_two_ways_is_said_on_stderr(self):
+        p = self.run_with(3.78)
+        self.assertIn('alpha: by day 3.75, by-token-class 3.78, difference -0.03', p.stderr)
+
+    def test_no_difference_says_nothing(self):
+        p = self.run_with(3.75)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(p.stdout, 'the report printed nothing')
+        self.assertEqual(p.stderr, '')
+
 
 class Refusals(unittest.TestCase):
     def refused(self, say, **kw):
@@ -147,6 +165,19 @@ class Refusals(unittest.TestCase):
 
     def test_a_total_that_is_not_the_sum_of_the_classes(self):
         self.refused('total', total_off=1)
+
+    def test_a_second_row_for_one_day_and_model(self):
+        self.refused('second row', repeat=('daily-by-model.csv',))
+
+    def test_a_second_row_for_one_token_class(self):
+        self.refused('second row', repeat=('by-token-class.csv',))
+
+    def test_a_day_the_month_does_not_have(self):
+        for bad in ('2031-02-30', '2031-02-3'):
+            with tempfile.TemporaryDirectory() as root:
+                p = run([('alpha', host_dir(root, 'alpha', dict(ALPHA, **{bad: ((1, 0, 0, 0, 0), [0.25])})))])
+            self.assertEqual(p.returncode, 2, 'want a refusal for %s, got rc %d' % (bad, p.returncode))
+            self.assertIn('outside', p.stderr)
 
     def test_a_day_outside_the_month(self):
         with tempfile.TemporaryDirectory() as root:
